@@ -53,10 +53,18 @@ export function PolicyView({ policy }: PolicyViewProps) {
     );
   }
 
+  const quietHours = policy.quiet_hours;
+  const restrictedLoads = Array.isArray(quietHours?.restricted_loads)
+    ? quietHours.restricted_loads
+    : [];
+  const policyLoads = Array.isArray(policy.loads) ? policy.loads : [];
+  const thresholds = policy.thresholds;
+  const approval = policy.approval;
+
   const effectiveCapW =
     policy.effective_power_cap_w ??
-    (policy.quiet_hours.enabled && policy.quiet_hours.active_now
-      ? policy.quiet_hours.power_cap_w
+    (quietHours?.enabled && quietHours?.active_now
+      ? quietHours?.power_cap_w
       : policy.total_power_cap_w);
 
   return (
@@ -113,31 +121,34 @@ export function PolicyView({ policy }: PolicyViewProps) {
                 <span>Quiet Hours</span>
               </div>
               <Badge
-                variant={policy.quiet_hours.enabled ? "success" : "secondary"}
+                variant={quietHours?.enabled ? "success" : "secondary"}
                 data-testid="policy-quiet-hours-enabled"
               >
-                {policy.quiet_hours.enabled ? "Enabled" : "Disabled"}
+                {quietHours?.enabled ? "Enabled" : "Disabled"}
               </Badge>
             </div>
             <div className="mt-2 space-y-1 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">Window</span>
                 <span className="font-mono font-medium">
-                  {policy.quiet_hours.start}–{policy.quiet_hours.end} (
-                  {policy.quiet_hours.timezone})
+                  {quietHours?.start ?? "—"}–{quietHours?.end ?? "—"} (
+                  {quietHours?.timezone ?? "UTC"})
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">Quiet Cap</span>
                 <span className="font-mono font-medium">
-                  {formatCapWatts(policy.quiet_hours.power_cap_w)}
+                  {formatCapWatts(quietHours?.power_cap_w)}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">Restricted Loads</span>
-                <span className="font-mono text-right">
-                  {policy.quiet_hours.restricted_loads.length > 0
-                    ? policy.quiet_hours.restricted_loads.join(", ")
+                <span
+                  data-testid="policy-restricted-loads"
+                  className="font-mono text-right"
+                >
+                  {restrictedLoads.length > 0
+                    ? restrictedLoads.join(", ")
                     : "None"}
                 </span>
               </div>
@@ -156,7 +167,9 @@ export function PolicyView({ policy }: PolicyViewProps) {
                   data-testid="policy-approval-timeout"
                   className="font-mono font-semibold"
                 >
-                  {policy.approval.timeout_seconds}s
+                  {typeof approval?.timeout_seconds === "number"
+                    ? `${approval.timeout_seconds}s`
+                    : "—"}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -165,7 +178,7 @@ export function PolicyView({ policy }: PolicyViewProps) {
                   data-testid="policy-safe-default"
                   className="font-mono font-semibold text-foreground"
                 >
-                  {policy.approval.safe_default_action}
+                  {approval?.safe_default_action ?? "—"}
                 </span>
               </div>
             </div>
@@ -188,28 +201,39 @@ export function PolicyView({ policy }: PolicyViewProps) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {policy.loads.map((load) => (
-                <TableRow key={load.id} data-testid={`policy-load-${load.id}`}>
-                  <TableCell className="font-mono text-xs">{load.id}</TableCell>
-                  <TableCell className="font-medium">{load.name}</TableCell>
-                  <TableCell className="font-mono text-xs">
-                    P{load.priority}
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {formatAmps(load.max_current_a)}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={load.critical ? "destructive" : "outline"}>
-                      {load.critical ? "critical" : "standard"}
-                    </Badge>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={load.sheddable ? "secondary" : "outline"}>
-                      {load.sheddable ? "sheddable" : "protected"}
-                    </Badge>
+              {policyLoads.length === 0 ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={6}
+                    className="text-center text-xs text-muted-foreground"
+                  >
+                    No load policies configured.
                   </TableCell>
                 </TableRow>
-              ))}
+              ) : (
+                policyLoads.map((load) => (
+                  <TableRow key={load.id} data-testid={`policy-load-${load.id}`}>
+                    <TableCell className="font-mono text-xs">{load.id}</TableCell>
+                    <TableCell className="font-medium">{load.name}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      P{load.priority}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {formatAmps(load.max_current_a)}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={load.critical ? "destructive" : "outline"}>
+                        {load.critical ? "critical" : "standard"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={load.sheddable ? "secondary" : "outline"}>
+                        {load.sheddable ? "sheddable" : "protected"}
+                      </Badge>
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
             </TableBody>
           </Table>
         </div>
@@ -222,37 +246,41 @@ export function PolicyView({ policy }: PolicyViewProps) {
             <div className="rounded-md border border-border bg-background/60 p-2.5 text-xs">
               <div className="text-muted-foreground">Temp Warn</div>
               <div className="mt-0.5 font-mono font-semibold">
-                {formatTemperature(policy.thresholds.temperature_warn_c)}
+                {formatTemperature(thresholds?.temperature_warn_c)}
               </div>
             </div>
             <div className="rounded-md border border-border bg-background/60 p-2.5 text-xs">
               <div className="text-muted-foreground">Temp Critical</div>
               <div className="mt-0.5 font-mono font-semibold text-destructive">
-                {formatTemperature(policy.thresholds.temperature_critical_c)}
+                {formatTemperature(thresholds?.temperature_critical_c)}
               </div>
             </div>
             <div className="rounded-md border border-border bg-background/60 p-2.5 text-xs">
               <div className="text-muted-foreground">Vib Warn</div>
               <div className="mt-0.5 font-mono font-semibold">
-                {formatVibration(policy.thresholds.vibration_rms_warn_g)}
+                {formatVibration(thresholds?.vibration_rms_warn_g)}
               </div>
             </div>
             <div className="rounded-md border border-border bg-background/60 p-2.5 text-xs">
               <div className="text-muted-foreground">Vib Critical</div>
               <div className="mt-0.5 font-mono font-semibold text-destructive">
-                {formatVibration(policy.thresholds.vibration_rms_critical_g)}
+                {formatVibration(thresholds?.vibration_rms_critical_g)}
               </div>
             </div>
             <div className="rounded-md border border-border bg-background/60 p-2.5 text-xs">
               <div className="text-muted-foreground">Sensor Dropout</div>
               <div className="mt-0.5 font-mono font-semibold">
-                {policy.thresholds.sensor_dropout_timeout_s}s
+                {typeof thresholds?.sensor_dropout_timeout_s === "number"
+                  ? `${thresholds.sensor_dropout_timeout_s}s`
+                  : "—"}
               </div>
             </div>
             <div className="rounded-md border border-border bg-background/60 p-2.5 text-xs">
               <div className="text-muted-foreground">Network Loss</div>
               <div className="mt-0.5 font-mono font-semibold">
-                {policy.thresholds.network_loss_timeout_s}s
+                {typeof thresholds?.network_loss_timeout_s === "number"
+                  ? `${thresholds.network_loss_timeout_s}s`
+                  : "—"}
               </div>
             </div>
           </div>

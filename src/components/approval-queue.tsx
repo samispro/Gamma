@@ -46,10 +46,15 @@ function getStatusBadgeVariant(status: ApprovalStatus): BadgeProps["variant"] {
   }
 }
 
+interface ArrivalRecord {
+  receivedAtMs: number;
+  baseRemaining: number;
+}
+
 function computeRemainingSeconds(
   item: ApprovalItem,
   nowMs: number,
-  mountNowMs: number
+  arrival?: ArrivalRecord
 ): number {
   if (item.status !== "pending") {
     return 0;
@@ -57,14 +62,16 @@ function computeRemainingSeconds(
 
   const expiresMs = Date.parse(item.expires_at);
   const hasValidExpires = !Number.isNaN(expiresMs);
+  const referenceMs = arrival?.receivedAtMs ?? nowMs;
 
   if (
     typeof item.remaining_seconds === "number" &&
     Number.isFinite(item.remaining_seconds) &&
-    (!hasValidExpires || (expiresMs <= mountNowMs && item.remaining_seconds > 0))
+    (!hasValidExpires || (expiresMs <= referenceMs && item.remaining_seconds > 0))
   ) {
-    const elapsedSec = Math.max(0, (nowMs - mountNowMs) / 1000);
-    return Math.max(0, Math.ceil(item.remaining_seconds - elapsedSec));
+    const baseRemaining = arrival?.baseRemaining ?? item.remaining_seconds;
+    const elapsedSec = Math.max(0, (nowMs - referenceMs) / 1000);
+    return Math.max(0, Math.ceil(baseRemaining - elapsedSec));
   }
 
   if (hasValidExpires) {
@@ -81,15 +88,45 @@ export function ApprovalQueue({
   onApprove,
   onDeny,
 }: ApprovalQueueProps) {
-  const [mountNowMs] = React.useState<number>(() => Date.now());
-  const [nowMs, setNowMs] = React.useState<number>(() => mountNowMs);
+  const arrivalMapRef = React.useRef<Map<string, ArrivalRecord>>(new Map());
+  const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
+
+  const currentWallMs = Date.now();
+  const effectiveNowMs = Math.max(nowMs, currentWallMs);
+
+  for (const item of approvals) {
+    if (
+      item.status === "pending" &&
+      typeof item.remaining_seconds === "number" &&
+      Number.isFinite(item.remaining_seconds)
+    ) {
+      const existing = arrivalMapRef.current.get(item.id);
+      if (!existing || existing.baseRemaining !== item.remaining_seconds) {
+        arrivalMapRef.current.set(item.id, {
+          receivedAtMs: currentWallMs,
+          baseRemaining: item.remaining_seconds,
+        });
+      }
+    }
+  }
 
   React.useEffect(() => {
-    const hasPending = approvals.some((item) => item.status === "pending");
-    if (!hasPending) {
+    const pendingIds = new Set(
+      approvals
+        .filter((item) => item.status === "pending")
+        .map((item) => item.id)
+    );
+    for (const key of arrivalMapRef.current.keys()) {
+      if (!pendingIds.has(key)) {
+        arrivalMapRef.current.delete(key);
+      }
+    }
+
+    if (pendingIds.size === 0) {
       return;
     }
 
+    setNowMs(Date.now());
     const timer = setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
@@ -129,7 +166,11 @@ export function ApprovalQueue({
           </div>
         ) : (
           approvals.map((item) => {
-            const remainingSeconds = computeRemainingSeconds(item, nowMs, mountNowMs);
+            const remainingSeconds = computeRemainingSeconds(
+              item,
+              effectiveNowMs,
+              arrivalMapRef.current.get(item.id)
+            );
             const isPending = item.status === "pending";
             const isBusy = pendingActionId === item.id;
 

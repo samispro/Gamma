@@ -10,10 +10,13 @@ interface HomePageProps {
 
 export default async function HomePage({ searchParams }: HomePageProps) {
   const resolved = searchParams ? await searchParams : {};
-  const rawMode = Array.isArray(resolved?.mode)
-    ? resolved.mode[0]
-    : resolved?.mode;
-  const isJudgeMode = rawMode?.trim().toLowerCase() === "judge";
+  const modeParam = resolved?.mode;
+  const isJudgeMode = Array.isArray(modeParam)
+    ? modeParam.some(
+        (m) => typeof m === "string" && m.trim().toLowerCase() === "judge"
+      )
+    : typeof modeParam === "string" &&
+      modeParam.trim().toLowerCase() === "judge";
 
   return (
     <DashboardShell

@@ -27,7 +27,7 @@ interface PowerChartDatum {
   ts: string;
   epoch_ms: number;
   timeLabel: string;
-  total_power_w: number;
+  total_power_w: number | null;
   bus_voltage_v: number;
   anomaly_detected: boolean;
   source: TelemetryPayload["source"];
@@ -52,8 +52,13 @@ function PowerChartTooltip({
   }
 
   const point = payload[0].payload;
+  const hasPower =
+    typeof point.total_power_w === "number" &&
+    Number.isFinite(point.total_power_w);
   const headroom =
-    effectiveCapW !== null ? effectiveCapW - point.total_power_w : null;
+    effectiveCapW !== null && hasPower
+      ? effectiveCapW - (point.total_power_w as number)
+      : null;
 
   return (
     <div className="rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
@@ -113,9 +118,11 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
       ts: point.ts,
       epoch_ms: point.epoch_ms,
       timeLabel: formatTimestamp(point.ts, { utc: true }),
-      total_power_w: Number.isFinite(point.total_power_w)
-        ? point.total_power_w
-        : 0,
+      total_power_w:
+        typeof point.total_power_w === "number" &&
+        Number.isFinite(point.total_power_w)
+          ? point.total_power_w
+          : null,
       bus_voltage_v: point.bus_voltage_v,
       anomaly_detected: Boolean(point.anomaly_detected),
       source: point.source,
@@ -147,10 +154,10 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
     latest ??
     (sortedRaw.length > 0 ? sortedRaw[sortedRaw.length - 1] : null);
   const currentPowerW =
-    latestPoint && Number.isFinite(latestPoint.total_power_w)
+    latestPoint &&
+    typeof latestPoint.total_power_w === "number" &&
+    Number.isFinite(latestPoint.total_power_w)
       ? latestPoint.total_power_w
-      : sourcePoints.length > 0
-      ? sourcePoints[sourcePoints.length - 1].total_power_w
       : null;
 
   const headroomW =
@@ -167,7 +174,7 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
 
   const yMax = React.useMemo(() => {
     const maxSeries = sourcePoints.reduce(
-      (acc, p) => Math.max(acc, p.total_power_w),
+      (acc, p) => Math.max(acc, p.total_power_w ?? 0),
       0
     );
     const maxCap = Math.max(
@@ -380,7 +387,8 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
                       if (
                         typeof cx !== "number" ||
                         typeof cy !== "number" ||
-                        !payload
+                        !payload ||
+                        payload.total_power_w === null
                       ) {
                         return <g key={`dot-empty-${index ?? 0}`} />;
                       }
