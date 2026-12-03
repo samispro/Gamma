@@ -3,10 +3,14 @@ Gamma/
 .venv/
 node_modules/
 .pio/
-.env
-*.db
+.env*
+!.env.example
+*.db*
 __pycache__/
 .pytest_cache/
 .next/
 out/
 dist/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
