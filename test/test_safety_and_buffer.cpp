@@ -4,6 +4,7 @@
 #include <cstring>
 #include <limits>
 
+#include "calibration.h"
 #include "config.h"
 #include "ring_buffer.h"
 #include "safety.h"
@@ -368,6 +369,31 @@ void test_ring_buffer_fifo_and_overwrite() {
   EXPECT_EQ(rb.size(), size_t{0});
 }
 
+void test_running_stats_welford() {
+  gridguard::RunningStats stats;
+  EXPECT_EQ(stats.count(), uint32_t{0});
+  EXPECT_TRUE(std::fabs(stats.mean()) < 1e-6f);
+  EXPECT_TRUE(std::fabs(stats.stddev()) < 1e-6f);
+
+  // Non-finite values must be ignored.
+  stats.push(std::numeric_limits<float>::quiet_NaN());
+  stats.push(std::numeric_limits<float>::infinity());
+  EXPECT_EQ(stats.count(), uint32_t{0});
+
+  // Samples: 2, 4, 4, 4, 5, 5, 7, 9 -> mean = 5.0, sample variance = 32/7 = 4.5714285
+  const float samples[] = {2.0f, 4.0f, 4.0f, 4.0f, 5.0f, 5.0f, 7.0f, 9.0f};
+  for (float v : samples) {
+    stats.push(v);
+  }
+  EXPECT_EQ(stats.count(), uint32_t{8});
+  EXPECT_TRUE(std::fabs(stats.mean() - 5.0f) < 1e-4f);
+  EXPECT_TRUE(std::fabs(stats.variance() - (32.0f / 7.0f)) < 1e-4f);
+  EXPECT_TRUE(std::fabs(stats.stddev() - std::sqrt(32.0f / 7.0f)) < 1e-4f);
+
+  stats.reset();
+  EXPECT_EQ(stats.count(), uint32_t{0});
+}
+
 }  // namespace
 
 int main() {
@@ -377,6 +403,7 @@ int main() {
   test_comm_loss_safe_state_and_wraparound();
   test_command_validation_and_expiry();
   test_ring_buffer_fifo_and_overwrite();
+  test_running_stats_welford();
 
   if (g_failures == 0) {
     std::printf("ALL SAFETY AND RING BUFFER TESTS PASSED\n");
