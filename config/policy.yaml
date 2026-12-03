@@ -1,0 +1,49 @@
+total_power_cap_w: 100.0
+
+quiet_hours:
+  enabled: true
+  start: "22:00"
+  end: "06:00"
+  timezone: "UTC"
+  power_cap_w: 75.0
+  restricted_loads:
+    - "load_3"
+    - "load_4"
+
+loads:
+  - id: "load_1"
+    name: "Cooling Fan"
+    priority: 1
+    max_current_a: 2.5
+    sheddable: false
+    critical: true
+  - id: "load_2"
+    name: "Primary Motor"
+    priority: 2
+    max_current_a: 4.0
+    sheddable: true
+    critical: false
+  - id: "load_3"
+    name: "Aux Heater"
+    priority: 3
+    max_current_a: 3.5
+    sheddable: true
+    critical: false
+  - id: "load_4"
+    name: "Workshop Lamp"
+    priority: 4
+    max_current_a: 2.0
+    sheddable: true
+    critical: false
+
+thresholds:
+  temperature_warn_c: 60.0
+  temperature_critical_c: 75.0
+  vibration_rms_warn_g: 0.35
+  vibration_rms_critical_g: 0.70
+  sensor_dropout_timeout_s: 10.0
+  network_loss_timeout_s: 30.0
+
+approval:
+  timeout_seconds: 15
+  safe_default_action: "shed_lowest_priority"
