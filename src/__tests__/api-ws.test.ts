@@ -671,14 +671,17 @@ describe("ws.ts GridGuardStreamClient", () => {
     vi.advanceTimersByTime(1);
     expect(MockWebSocket.instances).toHaveLength(2);
 
-    // 2nd WS failure -> reaches threshold (2) and falls back to SSE
+    // 2nd WS failure -> reaches threshold (2) and opens SSE in "connecting" state until onopen
     MockWebSocket.instances[1]?.emitClose();
     expect(MockEventSource.instances).toHaveLength(1);
     expect(MockEventSource.instances[0]?.url).toBe(
       "http://localhost:8000/api/stream"
     );
-    expect(client.getStatus().status).toBe("fallback_sse");
-    expect(client.getStatus().transport).toBe("sse");
+    expect(client.getStatus()).toEqual({
+      status: "connecting",
+      transport: "sse",
+      reconnectAttempt: 1,
+    });
 
     MockEventSource.instances[0]?.emitOpen();
     expect(client.getStatus()).toEqual({
@@ -686,6 +689,10 @@ describe("ws.ts GridGuardStreamClient", () => {
       transport: "sse",
       reconnectAttempt: 0,
     });
+    expect(statuses.slice(-2)).toEqual([
+      { status: "connecting", transport: "sse", error: undefined },
+      { status: "fallback_sse", transport: "sse", error: undefined },
+    ]);
 
     // Handles both named SSE events and generic SSE messages
     MockEventSource.instances[0]?.emitNamedEvent("telemetry", {

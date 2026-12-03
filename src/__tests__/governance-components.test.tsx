@@ -30,7 +30,7 @@ const SAMPLE_INCIDENTS: Incident[] = [
     recommended_action: "shed_load",
     target_load_id: "load_4",
     reasoning: "Total power exceeded 100 W cap for two consecutive samples.",
-    mode: "anthropic",
+    mode: "groq",
     recovery_status: "verified",
     recovery_detail: "Power dropped to 72 W",
     report_markdown: "## Overload Incident\nShed load_4 successfully.",
@@ -170,7 +170,7 @@ describe("IncidentFeed", () => {
       "91%"
     );
     expect(screen.getByTestId("incident-mode-inc-1")).toHaveTextContent(
-      "anthropic"
+      "groq"
     );
     expect(screen.getByTestId("incident-mode-inc-2")).toHaveTextContent(
       "offline_fallback"
@@ -332,6 +332,74 @@ describe("ApprovalQueue", () => {
     );
     expect(screen.getByText(/Overload mitigation/i)).toBeInTheDocument();
   });
+
+  it("tracks per-item arrival timestamps so late-arriving approvals count down accurately from remaining_seconds", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-03T07:31:00.000Z"));
+
+    const initialItem: ApprovalItem = {
+      id: "apr-init",
+      incident_id: "inc-1",
+      created_at: "2026-12-03T07:31:00.000Z",
+      expires_at: "",
+      remaining_seconds: 20,
+      risk_level: "medium",
+      action: "shed_load",
+      target_load_id: "load_2",
+      reason: "Initial pending approval",
+      safe_default_action: "shed_lowest_priority",
+      status: "pending",
+      policy_validated: true,
+    };
+
+    const { rerender } = render(
+      <ApprovalQueue approvals={[initialItem]} judgeMode={false} />
+    );
+
+    expect(screen.getByTestId("approval-countdown-apr-init")).toHaveTextContent(
+      "20s remaining"
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(12000);
+    });
+    expect(screen.getByTestId("approval-countdown-apr-init")).toHaveTextContent(
+      "8s remaining"
+    );
+
+    const lateItem: ApprovalItem = {
+      id: "apr-late",
+      incident_id: "inc-2",
+      created_at: "2026-12-03T07:31:12.000Z",
+      expires_at: "",
+      remaining_seconds: 15,
+      risk_level: "high",
+      action: "emergency_cutoff",
+      target_load_id: "load_2",
+      reason: "Late-arriving approval",
+      safe_default_action: "shed_lowest_priority",
+      status: "pending",
+      policy_validated: true,
+    };
+
+    rerender(
+      <ApprovalQueue approvals={[initialItem, lateItem]} judgeMode={false} />
+    );
+
+    expect(screen.getByTestId("approval-countdown-apr-late")).toHaveTextContent(
+      "15s remaining"
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.getByTestId("approval-countdown-apr-late")).toHaveTextContent(
+      "12s remaining"
+    );
+    expect(screen.getByTestId("approval-countdown-apr-init")).toHaveTextContent(
+      "5s remaining"
+    );
+  });
 });
 
 describe("AuditLog", () => {
@@ -433,6 +501,24 @@ describe("PolicyView", () => {
       screen.getByText(/Policy configuration unavailable/i)
     ).toBeInTheDocument();
   });
+
+  it("renders safely when quiet_hours.restricted_loads or optional arrays are missing", () => {
+    const partialPolicy = {
+      ...SAMPLE_POLICY,
+      quiet_hours: {
+        ...SAMPLE_POLICY.quiet_hours,
+        restricted_loads: undefined as unknown as string[],
+      },
+      loads: undefined as unknown as PolicyConfig["loads"],
+    };
+
+    render(<PolicyView policy={partialPolicy} />);
+    expect(screen.getByTestId("policy-total-cap")).toHaveTextContent("100 W");
+    expect(screen.getByTestId("policy-restricted-loads")).toHaveTextContent(
+      "None"
+    );
+    expect(screen.getByText(/No load policies configured/i)).toBeInTheDocument();
+  });
 });
 
 describe("OperatorConsole", () => {
@@ -524,6 +610,28 @@ describe("OperatorConsole", () => {
     );
     expect(screen.getByTestId("stream-status-badge")).toHaveTextContent(
       /Live \(SSE Fallback\)/i
+    );
+  });
+
+  it("displays 'source unknown' when both health and sourceState are null", () => {
+    render(
+      <OperatorConsole
+        sourceState={null}
+        health={null}
+        streamStatus="disconnected"
+        streamTransport="none"
+        judgeMode={false}
+      />
+    );
+
+    expect(screen.getByTestId("active-source-badge")).toHaveTextContent(
+      "source unknown"
+    );
+    expect(screen.getByTestId("health-status-badge")).toHaveTextContent(
+      "API: unknown"
+    );
+    expect(screen.getByTestId("stream-status-badge")).toHaveTextContent(
+      "Disconnected (none)"
     );
   });
 });

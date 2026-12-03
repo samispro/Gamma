@@ -275,6 +275,10 @@ class MockEventSource {
     MockEventSource.instances.push(this);
   }
 
+  emitOpen(): void {
+    this.onopen?.(new Event("open"));
+  }
+
   close(): void {}
 }
 
@@ -380,6 +384,7 @@ describe("DashboardShell, Routes & Strict Read-Only Judge Mode", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -627,5 +632,156 @@ describe("DashboardShell, Routes & Strict Read-Only Judge Mode", () => {
     expect(screen.getByTestId("load-cards-empty")).toBeInTheDocument();
     expect(screen.getByTestId("machine-health-empty")).toBeInTheDocument();
     expect(screen.getByTestId("current-power-readout")).toHaveTextContent("—");
+  });
+
+  it("enters Read-Only Judge Mode when ?mode=foo&mode=judge duplicate query params are present", async () => {
+    vi.stubGlobal("fetch", installHealthyBackendFetchMock());
+
+    const pageEl = await HomePage({
+      searchParams: Promise.resolve({ mode: ["foo", "judge"] }),
+    });
+    const { container } = render(pageEl);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("current-power-readout")).toHaveTextContent(
+        "76.9 W"
+      );
+    });
+
+    expect(screen.getByTestId("gridguard-dashboard")).toHaveAttribute(
+      "data-mode",
+      "judge"
+    );
+    expect(screen.getByTestId("judge-mode-badge")).toBeInTheDocument();
+    assertStrictlyNoControls(container);
+  });
+
+  it("clears stale telemetry and sets active source to unknown when backend disconnects mid-session", async () => {
+    let offline = false;
+    const healthyFetch = installHealthyBackendFetchMock();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (offline) {
+          throw new TypeError("Network down");
+        }
+        return healthyFetch(input, init);
+      })
+    );
+
+    render(<DashboardShell initialJudgeMode={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("current-power-readout")).toHaveTextContent(
+        "76.9 W"
+      );
+    });
+    expect(screen.getByTestId("load-card-load_1")).toBeInTheDocument();
+    expect(screen.getByTestId("active-source-badge")).toHaveTextContent(
+      "simulator · sim-01"
+    );
+
+    offline = true;
+    fireEvent.click(screen.getByTestId("refresh-dashboard-btn"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("backend-disconnected-banner")
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("current-power-readout")).toHaveTextContent("—");
+    expect(screen.queryByTestId("load-card-load_1")).not.toBeInTheDocument();
+    expect(screen.getByTestId("power-cap-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("load-cards-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("machine-health-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("active-source-badge")).toHaveTextContent(
+      "source unknown"
+    );
+  });
+
+  it("reports Backend Disconnected when /api/telemetry/latest returns 404 while /api/health and other endpoints fail with 500", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/telemetry/latest")) {
+          return makeJsonResponse({ detail: "Not Found" }, 404);
+        }
+        return makeJsonResponse({ detail: "Internal Server Error" }, 500);
+      })
+    );
+
+    render(<DashboardShell initialJudgeMode={false} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("backend-disconnected-banner")
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("backend-status-badge")).toHaveTextContent(
+      "Backend Disconnected"
+    );
+    expect(
+      screen.queryByTestId("awaiting-telemetry-banner")
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("active-source-badge")).toHaveTextContent(
+      "source unknown"
+    );
+  });
+
+  it("shows Connecting (sse) instead of Live (SSE Fallback) until EventSource opens", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Backend offline");
+      })
+    );
+
+    render(<DashboardShell initialJudgeMode={false} />);
+
+    // Flush initial fetch rejection
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    act(() => {
+      MockWebSocket.instances[0]?.emitError();
+    });
+    expect(screen.getByTestId("stream-status-badge")).toHaveTextContent(
+      "Reconnecting (websocket)"
+    );
+
+    // Advance past first WS backoff (1000ms + up to 250ms jitter)
+    await act(async () => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(MockWebSocket.instances).toHaveLength(2);
+
+    // 2nd WS failure opens SSE in connecting state (not premature Live SSE Fallback)
+    act(() => {
+      MockWebSocket.instances[1]?.emitError();
+    });
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(screen.getByTestId("stream-status-badge")).toHaveTextContent(
+      "Connecting (sse)"
+    );
+    expect(screen.getByTestId("stream-status-badge")).not.toHaveTextContent(
+      "Live (SSE Fallback)"
+    );
+
+    // Once EventSource opens, badge transitions to Live (SSE Fallback)
+    act(() => {
+      MockEventSource.instances[0]?.emitOpen();
+    });
+    expect(screen.getByTestId("stream-status-badge")).toHaveTextContent(
+      "Live (SSE Fallback) (sse)"
+    );
+
+    vi.useRealTimers();
   });
 });

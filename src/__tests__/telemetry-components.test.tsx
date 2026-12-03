@@ -223,6 +223,25 @@ describe("PowerCapChart", () => {
     expect(screen.queryByTestId("power-cap-chart-area")).not.toBeInTheDocument();
     assertZeroControlElements(container);
   });
+
+  it("renders '—' instead of '0.0 W' when total_power_w is NaN", () => {
+    const malformed = makeTelemetry({
+      total_power_w: Number.NaN,
+    });
+
+    const { container } = render(
+      <PowerCapChart
+        history={[malformed]}
+        policy={makePolicy(false)}
+        latest={malformed}
+      />
+    );
+
+    expect(screen.getByTestId("current-power-readout")).toHaveTextContent("—");
+    expect(screen.getByTestId("power-headroom-readout")).toHaveTextContent("—");
+    expect(screen.getByTestId("power-utilization-readout")).toHaveTextContent("—");
+    assertZeroControlElements(container);
+  });
 });
 
 describe("LoadCards", () => {
