@@ -10,7 +10,7 @@ from app.anomaly_detector import RollingBaselineAnomalyDetector
 from app.audit import query_audit_events
 from app.config import Settings
 from app.database import configure_database, init_db
-from app.models import AuditLog, TelemetryRecord
+from app.models import AuditLog, LoadState, NodeStatus, TelemetryRecord
 from app.mqtt_client import GridGuardMQTTPipeline, SourceManager
 from app.policy_engine import PolicyEngine
 from app.stream import StreamManager
@@ -353,3 +353,214 @@ def test_source_isolation_switch_and_hooks(tmp_path: Path) -> None:
         assert len(switches) == 1
         assert switches[0].source == "esp32"
         assert AuditLog.__tablename__ == "audit_logs"
+
+
+def test_inactive_source_cache_freshness_buffered_guard_and_ooo_live(tmp_path: Path) -> None:
+    pipeline, source_mgr, engine = _build_pipeline(tmp_path)
+
+    # Start with esp32 active at seq=10
+    source_mgr.set_source("esp32", actor="operator")
+    pipeline.handle_message(
+        "gridguard/lab1/esp32-01/telemetry",
+        json.dumps(
+            _telemetry_dict(
+                source="esp32",
+                node="esp32-01",
+                seq=10,
+                epoch_ms=1_700_000_010_000,
+                total_power_w=60.0,
+            )
+        ),
+    )
+
+    # Switch to simulator while esp32 sends live seq=12 and older buffered seq=5
+    source_mgr.set_source("simulator", actor="operator")
+    live_inactive = pipeline.handle_message(
+        "gridguard/lab1/esp32-01/telemetry",
+        json.dumps(
+            _telemetry_dict(
+                source="esp32",
+                node="esp32-01",
+                seq=12,
+                epoch_ms=1_700_000_012_000,
+                total_power_w=72.0,
+            )
+        ),
+    )
+    assert live_inactive["accepted"] is True
+    assert live_inactive["active"] is False
+
+    # Out-of-order older live packet must NOT overwrite newer cached seq=12
+    ooo_inactive = pipeline.handle_message(
+        "gridguard/lab1/esp32-01/telemetry",
+        json.dumps(
+            _telemetry_dict(
+                source="esp32",
+                node="esp32-01",
+                seq=11,
+                epoch_ms=1_700_000_011_000,
+                total_power_w=55.0,
+            )
+        ),
+    )
+    assert ooo_inactive["accepted"] is True
+
+    # Historical buffered packet on inactive esp32 must NOT overwrite LoadState, NodeStatus, or cache
+    buf_inactive = pipeline.handle_message(
+        "gridguard/lab1/esp32-01/telemetry",
+        json.dumps(
+            _telemetry_dict(
+                source="esp32",
+                node="esp32-01",
+                seq=5,
+                epoch_ms=1_700_000_005_000,
+                buffered=True,
+                total_power_w=19.0,
+            )
+        ),
+    )
+    assert buf_inactive["accepted"] is True
+    assert buf_inactive["buffered"] is True
+
+    # Switch back to esp32: latest telemetry must reflect seq=12 (72.0W), not stale seq=10
+    source_mgr.set_source("esp32", actor="operator")
+    latest = pipeline.get_latest_telemetry()
+    assert latest is not None
+    assert latest["seq"] == 12
+    assert latest["total_power_w"] == 72.0
+
+    # Active out-of-order live packet must NOT overwrite newer seq=12 cache
+    pipeline.handle_message(
+        "gridguard/lab1/esp32-01/telemetry",
+        json.dumps(
+            _telemetry_dict(
+                source="esp32",
+                node="esp32-01",
+                seq=9,
+                epoch_ms=1_700_000_009_000,
+                total_power_w=33.0,
+            )
+        ),
+    )
+    latest_after_ooo = pipeline.get_latest_telemetry("esp32")
+    assert latest_after_ooo is not None
+    assert latest_after_ooo["seq"] == 12
+    assert latest_after_ooo["total_power_w"] == 72.0
+
+    with Session(engine) as session:
+        node_row = session.get(NodeStatus, "esp32-01")
+        assert node_row is not None
+        assert node_row.last_seen_epoch_ms == 1_700_000_012_000
+        load_rows = list(
+            session.exec(select(LoadState).where(LoadState.source == "esp32")).all()
+        )
+        assert len(load_rows) == 4
+
+
+def test_topic_vs_payload_identity_validation_rejects_spoofing(tmp_path: Path) -> None:
+    pipeline, _, engine = _build_pipeline(tmp_path)
+
+    # Telemetry site mismatch
+    bad_site = _telemetry_dict()
+    bad_site["site"] = "other_site"
+    res_site = pipeline.handle_message(
+        "gridguard/lab1/sim-01/telemetry", json.dumps(bad_site)
+    )
+    assert res_site["accepted"] is False
+    assert res_site["reason"] == "schema_error"
+
+    # Telemetry node mismatch (payload claims sim-01 on esp32-01 topic)
+    bad_node = _telemetry_dict(source="simulator", node="sim-01")
+    res_node = pipeline.handle_message(
+        "gridguard/lab1/esp32-01/telemetry", json.dumps(bad_node)
+    )
+    assert res_node["accepted"] is False
+    assert res_node["reason"] == "schema_error"
+
+    # Status node mismatch and empty node
+    res_status_mismatch = pipeline.handle_message(
+        "gridguard/lab1/esp32-01/status",
+        json.dumps({"node": "sim-01", "status": "online"}),
+    )
+    assert res_status_mismatch["accepted"] is False
+    assert res_status_mismatch["reason"] == "schema_error"
+
+    res_status_empty = pipeline.handle_message(
+        "gridguard/lab1/esp32-01/status",
+        json.dumps({"node": "", "status": "online"}),
+    )
+    assert res_status_empty["accepted"] is False
+    assert res_status_empty["reason"] == "schema_error"
+
+    # Ack node mismatch
+    res_ack_mismatch = pipeline.handle_message(
+        "gridguard/lab1/esp32-01/ack",
+        json.dumps(
+            {
+                "cmd_id": "cmd-spoof",
+                "node": "sim-01",
+                "ts": "2026-12-03T08:00:00Z",
+                "epoch_ms": 1_700_000_000_000,
+                "status": "ok",
+            }
+        ),
+    )
+    assert res_ack_mismatch["accepted"] is False
+    assert res_ack_mismatch["reason"] == "schema_error"
+
+    with Session(engine) as session:
+        schema_errors = query_audit_events(session, event_type="mqtt_schema_error")
+        assert len(schema_errors) == 5
+
+
+def test_mqtt_readiness_requires_connack_and_suback(tmp_path: Path) -> None:
+    import paho.mqtt.client as mqtt
+
+    pipeline, _, _ = _build_pipeline(tmp_path)
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.subscribed_topics = None
+
+        def subscribe(self, topics):
+            self.subscribed_topics = topics
+            return (mqtt.MQTT_ERR_SUCCESS, 42)
+
+    fake = _FakeClient()
+
+    assert pipeline.connected is False
+    assert pipeline.is_connected is False
+    assert pipeline.subscribed is False
+    assert pipeline.wait_connected(timeout=0.01) is False
+
+    # After CONNACK only, readiness must still be False until SUBACK arrives
+    pipeline._on_connect(fake, None, None, 0)
+    assert fake.subscribed_topics == [
+        ("gridguard/lab1/+/telemetry", 1),
+        ("gridguard/lab1/+/ack", 1),
+        ("gridguard/lab1/+/status", 1),
+    ]
+    assert pipeline.connected is False
+    assert pipeline.is_connected is False
+    assert pipeline.subscribed is False
+    assert pipeline.wait_connected(timeout=0.01) is False
+
+    # Partial or mismatched SUBACK must not mark ready
+    pipeline._on_subscribe(fake, None, 99, [1, 1, 1])
+    assert pipeline.connected is False
+    pipeline._on_subscribe(fake, None, 42, [1, 128, 1])
+    assert pipeline.connected is False
+
+    # Matching 3-topic SUBACK completes readiness
+    pipeline._on_subscribe(fake, None, 42, [1, 1, 1])
+    assert pipeline.connected is True
+    assert pipeline.is_connected is True
+    assert pipeline.subscribed is True
+    assert pipeline.wait_connected(timeout=0.1) is True
+
+    # Disconnect clears readiness
+    pipeline._on_disconnect(fake, None, None, 0)
+    assert pipeline.connected is False
+    assert pipeline.is_connected is False
+    assert pipeline.subscribed is False
+    assert pipeline.wait_connected(timeout=0.01) is False

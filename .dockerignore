@@ -1,0 +1,14 @@
+.venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.db*
+*.sqlite*
+tests/e2e/
+.git/
+.env
+.wt/
+mosquitto/data/
+mosquitto/log/

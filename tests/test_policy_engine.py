@@ -294,6 +294,29 @@ def test_validate_action_blocks_restore_on_quiet_hours_safety_or_cap() -> None:
     assert cap_decision.allowed is False
     assert "POWER_CAP_WOULD_EXCEED" in cap_decision.violated_rules
 
+    # Blocked when near cap and restoring shed load (power_w=0.0) would conservatively exceed cap
+    telem_near_cap = _make_telemetry(
+        total_power_w=80.0,
+        load_states={"load_3": (0.0, False, "shed")},
+    )
+    near_cap_decision = engine.validate_action(
+        CommandAction.RESTORE_LOAD, target_load_id="load_3", telemetry=telem_near_cap, now=daytime
+    )
+    assert near_cap_decision.allowed is False
+    assert "POWER_CAP_WOULD_EXCEED" in near_cap_decision.violated_rules
+
+    # Blocked for firmware/detector fault statuses
+    for fault_status in ("tripped_over_current", "tripped_over_temp", "sensor_error"):
+        telem_fault = _make_telemetry(
+            total_power_w=40.0,
+            load_states={"load_3": (0.0, False, fault_status)},
+        )
+        fault_decision = engine.validate_action(
+            CommandAction.RESTORE_LOAD, target_load_id="load_3", telemetry=telem_fault, now=daytime
+        )
+        assert fault_decision.allowed is False
+        assert "LOAD_IN_FAULT_STATE" in fault_decision.violated_rules
+
 
 def test_validate_action_ping_emergency_and_invalid_inputs() -> None:
     engine = PolicyEngine(POLICY_PATH)

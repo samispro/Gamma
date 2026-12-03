@@ -353,14 +353,22 @@ class PolicyEngine:
                 eff_cap = self.effective_power_cap_w(now=now)
                 estimated_added_w = 0.0
                 if target_telem is not None and not target_telem.relay_on:
-                    estimated_added_w = max(target_telem.power_w, 0.0)
+                    if target_telem.power_w > 0:
+                        estimated_added_w = target_telem.power_w
+                    else:
+                        nominal_v = (
+                            telemetry.bus_voltage_v
+                            if telemetry.bus_voltage_v > 0
+                            else (target_telem.voltage_v if target_telem.voltage_v > 0 else 12.0)
+                        )
+                        estimated_added_w = max(load_cfg.max_current_a * nominal_v, 0.0)
                 if telemetry.total_power_w >= eff_cap or (
                     telemetry.total_power_w + estimated_added_w > eff_cap
                 ):
                     violated_rules.append("POWER_CAP_WOULD_EXCEED")
                     reasons.append(
                         f"Cannot restore {target_load_id}: total power {telemetry.total_power_w:.2f}W "
-                        f"at/above effective cap {eff_cap:.2f}W"
+                        f"(+ est. {estimated_added_w:.2f}W) would reach/exceed effective cap {eff_cap:.2f}W"
                     )
 
                 if target_telem is not None and target_telem.status in (
@@ -368,6 +376,9 @@ class PolicyEngine:
                     "tripped",
                     "over_current",
                     "error",
+                    "tripped_over_current",
+                    "tripped_over_temp",
+                    "sensor_error",
                 ):
                     violated_rules.append("LOAD_IN_FAULT_STATE")
                     reasons.append(

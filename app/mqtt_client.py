@@ -221,8 +221,12 @@ class GridGuardMQTTPipeline:
         self._engine = engine
 
         self._lock = threading.RLock()
+        self._ready_event = threading.Event()
         self._client: mqtt.Client | None = None
         self._connected: bool = False
+        self._connack_received: bool = False
+        self._subscribed: bool = False
+        self._pending_subscribe_mid: int | None = None
         self._latest_telemetry: dict[str, dict[str, Any]] = {}
         self._latest_epoch_ms: dict[str, int] = {}
         self._node_statuses: dict[str, dict[str, Any]] = {}
@@ -240,7 +244,19 @@ class GridGuardMQTTPipeline:
     @property
     def connected(self) -> bool:
         with self._lock:
-            return self._connected
+            return self._connected and self._subscribed
+
+    @property
+    def is_connected(self) -> bool:
+        return self.connected
+
+    @property
+    def subscribed(self) -> bool:
+        with self._lock:
+            return self._subscribed
+
+    def wait_connected(self, timeout: float = 5.0) -> bool:
+        return self._ready_event.wait(timeout=timeout)
 
     def get_latest_telemetry(self, source: str | None = None) -> dict[str, Any] | None:
         target_source = source or self.source_manager.active_source
@@ -427,7 +443,9 @@ class GridGuardMQTTPipeline:
                 else:
                     node_row.source = payload.source.value
                     node_row.status = "online"
-                    node_row.last_seen_epoch_ms = payload.epoch_ms
+                    node_row.last_seen_epoch_ms = max(
+                        node_row.last_seen_epoch_ms or 0, payload.epoch_ms
+                    )
                     node_row.updated_at = now_dt
                 session.add(node_row)
 
@@ -491,6 +509,14 @@ class GridGuardMQTTPipeline:
             parsed = TelemetryPayload.model_validate(data)
             if parsed.schema_version != "1.0":
                 raise ValueError(f"Unsupported schema_version: {parsed.schema_version!r}")
+            if parsed.site != self.settings.mqtt_site:
+                raise ValueError(
+                    f"Payload site {parsed.site!r} does not match configured site {self.settings.mqtt_site!r}"
+                )
+            if parsed.node != node:
+                raise ValueError(
+                    f"Payload node {parsed.node!r} does not match topic node {node!r}"
+                )
         except (ValidationError, ValueError) as exc:
             raw_source = data.get("source")
             err_source = raw_source if isinstance(raw_source, str) else inferred_source
@@ -509,16 +535,34 @@ class GridGuardMQTTPipeline:
             return {"accepted": False, "reason": "schema_error", "error": str(exc)}
 
         is_active = self.source_manager.is_active_message(parsed.source.value, parsed.node)
+        with self._lock:
+            prev_epoch_before = self._latest_epoch_ms.get(parsed.source.value, -1)
+        is_newest_live = (not parsed.buffered) and (parsed.epoch_ms >= prev_epoch_before)
+
         if not is_active:
             record_id = self._persist_telemetry(
                 parsed,
                 diagnosis="normal",
                 severity="info",
-                update_load_states=True,
+                update_load_states=is_newest_live,
             )
+            serialized = self._serialize_telemetry_payload(
+                parsed, record_id=record_id, anomaly=None
+            )
+            with self._lock:
+                prev_epoch = self._latest_epoch_ms.get(parsed.source.value, -1)
+                should_update = (
+                    parsed.epoch_ms >= prev_epoch
+                    if not parsed.buffered
+                    else parsed.epoch_ms > prev_epoch
+                )
+                if should_update:
+                    self._latest_epoch_ms[parsed.source.value] = parsed.epoch_ms
+                    self._latest_telemetry[parsed.source.value] = serialized
             return {
                 "accepted": True,
                 "active": False,
+                "buffered": parsed.buffered,
                 "channel": "telemetry",
                 "record_id": record_id,
                 "source": parsed.source.value,
@@ -553,14 +597,16 @@ class GridGuardMQTTPipeline:
             parsed,
             diagnosis=anomaly.diagnosis.value,
             severity=anomaly.severity.value,
-            update_load_states=True,
+            update_load_states=is_newest_live,
         )
         serialized = self._serialize_telemetry_payload(
             parsed, record_id=record_id, anomaly=anomaly
         )
         with self._lock:
-            self._latest_epoch_ms[parsed.source.value] = parsed.epoch_ms
-            self._latest_telemetry[parsed.source.value] = serialized
+            prev_epoch = self._latest_epoch_ms.get(parsed.source.value, -1)
+            if parsed.epoch_ms >= prev_epoch:
+                self._latest_epoch_ms[parsed.source.value] = parsed.epoch_ms
+                self._latest_telemetry[parsed.source.value] = serialized
 
         self.stream_manager.publish_sync("telemetry", serialized)
 
@@ -614,7 +660,11 @@ class GridGuardMQTTPipeline:
     ) -> dict[str, Any]:
         try:
             parsed = NodeStatusPayload.model_validate(data)
-        except ValidationError as exc:
+            if parsed.node != node:
+                raise ValueError(
+                    f"Status payload node {parsed.node!r} does not match topic node {node!r}"
+                )
+        except (ValidationError, ValueError) as exc:
             logger.warning("Status schema error on %s: %s", topic, exc)
             record_audit_safe(
                 event_type="mqtt_schema_error",
@@ -724,7 +774,11 @@ class GridGuardMQTTPipeline:
     ) -> dict[str, Any]:
         try:
             parsed = AckPayload.model_validate(data)
-        except ValidationError as exc:
+            if parsed.node != node:
+                raise ValueError(
+                    f"Ack payload node {parsed.node!r} does not match topic node {node!r}"
+                )
+        except (ValidationError, ValueError) as exc:
             logger.warning("Ack schema error on %s: %s", topic, exc)
             record_audit_safe(
                 event_type="mqtt_schema_error",
@@ -770,12 +824,63 @@ class GridGuardMQTTPipeline:
         properties: Any = None,
     ) -> None:
         if reason_code == 0 or getattr(reason_code, "value", None) == 0:
-            with self._lock:
-                self._connected = True
             site = self.settings.mqtt_site
-            client.subscribe(f"gridguard/{site}/+/telemetry", qos=1)
-            client.subscribe(f"gridguard/{site}/+/ack", qos=1)
-            client.subscribe(f"gridguard/{site}/+/status", qos=1)
+            topics = [
+                (f"gridguard/{site}/+/telemetry", 1),
+                (f"gridguard/{site}/+/ack", 1),
+                (f"gridguard/{site}/+/status", 1),
+            ]
+            with self._lock:
+                self._ready_event.clear()
+                self._connack_received = True
+                self._subscribed = False
+                self._connected = False
+                self._pending_subscribe_mid = None
+
+            rc, mid = client.subscribe(topics)
+            if rc == mqtt.MQTT_ERR_SUCCESS and mid is not None:
+                with self._lock:
+                    if self._connack_received:
+                        self._pending_subscribe_mid = mid
+            else:
+                logger.warning("MQTT batch subscribe failed: rc=%s mid=%s", rc, mid)
+        else:
+            with self._lock:
+                self._ready_event.clear()
+                self._connected = False
+                self._connack_received = False
+                self._subscribed = False
+                self._pending_subscribe_mid = None
+            logger.warning("MQTT connection rejected: %s", reason_code)
+
+    def _on_subscribe(
+        self,
+        client: mqtt.Client,
+        userdata: Any,
+        mid: int,
+        reason_code_list: Any,
+        properties: Any = None,
+    ) -> None:
+        codes = list(reason_code_list) if reason_code_list is not None else []
+        all_granted = len(codes) >= 3 and all(
+            not getattr(rc, "is_failure", False)
+            and (getattr(rc, "value", rc) if not isinstance(rc, int) else rc) < 128
+            for rc in codes
+        )
+        if not all_granted:
+            logger.warning("MQTT subscription rejected or incomplete: mid=%s codes=%s", mid, codes)
+            return
+
+        became_ready = False
+        with self._lock:
+            if self._connack_received and self._pending_subscribe_mid == mid:
+                self._subscribed = True
+                self._connected = True
+                self._pending_subscribe_mid = None
+                self._ready_event.set()
+                became_ready = True
+
+        if became_ready:
             record_audit_safe(
                 event_type="mqtt_connected",
                 severity="info",
@@ -784,12 +889,10 @@ class GridGuardMQTTPipeline:
                     f"Connected to MQTT broker {self.settings.mqtt_broker_host}:"
                     f"{self.settings.mqtt_broker_port}"
                 ),
-                details={"site": site},
+                details={"site": self.settings.mqtt_site, "subscriptions": 3},
                 stream_manager=self.stream_manager,
                 engine=self._engine,
             )
-        else:
-            logger.warning("MQTT connection rejected: %s", reason_code)
 
     def _on_disconnect(
         self,
@@ -801,7 +904,11 @@ class GridGuardMQTTPipeline:
     ) -> None:
         with self._lock:
             was_connected = self._connected
+            self._ready_event.clear()
             self._connected = False
+            self._connack_received = False
+            self._subscribed = False
+            self._pending_subscribe_mid = None
         if was_connected:
             record_audit_safe(
                 event_type="mqtt_disconnected",
@@ -828,6 +935,11 @@ class GridGuardMQTTPipeline:
         with self._lock:
             if self._client is not None:
                 return
+            self._ready_event.clear()
+            self._connected = False
+            self._connack_received = False
+            self._subscribed = False
+            self._pending_subscribe_mid = None
             client = mqtt.Client(
                 mqtt.CallbackAPIVersion.VERSION2,
                 client_id=f"gridguard-backend-{uuid.uuid4().hex[:8]}",
@@ -838,6 +950,7 @@ class GridGuardMQTTPipeline:
                     self.settings.mqtt_password or None,
                 )
             client.on_connect = self._on_connect
+            client.on_subscribe = self._on_subscribe
             client.on_disconnect = self._on_disconnect
             client.on_message = self._on_message
             client.reconnect_delay_set(min_delay=1, max_delay=30)
@@ -868,7 +981,11 @@ class GridGuardMQTTPipeline:
         with self._lock:
             client = self._client
             self._client = None
+            self._ready_event.clear()
             self._connected = False
+            self._connack_received = False
+            self._subscribed = False
+            self._pending_subscribe_mid = None
         if client is not None:
             try:
                 client.disconnect()

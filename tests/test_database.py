@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
+from app.audit import log_audit_event, query_audit_events
 from app.database import (
     configure_database,
     create_db_engine,
@@ -281,3 +282,61 @@ def test_schemas_reject_non_finite_floats_and_accept_esp32_payloads() -> None:
     bad_inf = dict(base_payload, bus_voltage_v=float("inf"))
     with pytest.raises(ValidationError):
         TelemetryPayload.model_validate(bad_inf)
+
+
+def test_audit_truncates_fields_and_skips_broadcast_when_uncommitted() -> None:
+    import asyncio
+    from app.stream import StreamManager
+
+    engine = create_db_engine("sqlite:///:memory:")
+    init_db(engine)
+
+    stream_mgr = StreamManager()
+    loop = asyncio.new_event_loop()
+    stream_mgr.set_loop(loop)
+    q = stream_mgr.subscribe()
+    try:
+        long_source = "s" * 100
+        long_node = "n" * 150
+        long_summary = "x" * 700
+
+        with session_scope(engine) as session:
+            uncommitted = log_audit_event(
+                session,
+                event_type="mqtt_schema_error",
+                severity="warning",
+                source=long_source,
+                node=long_node,
+                summary=long_summary,
+                commit=False,
+                stream_manager=stream_mgr,
+            )
+            assert len(uncommitted.source or "") == 32
+            assert len(uncommitted.node or "") == 64
+            assert len(uncommitted.summary) == 512
+            # Give loop a chance to process any scheduled publish (there should be none)
+            loop.run_until_complete(asyncio.sleep(0))
+            assert q.empty() is True
+
+            committed = log_audit_event(
+                session,
+                event_type="mqtt_schema_error",
+                severity="warning",
+                source="simulator",
+                node="sim-01",
+                summary="committed event",
+                commit=True,
+                stream_manager=stream_mgr,
+            )
+            assert committed.id is not None
+            loop.run_until_complete(asyncio.sleep(0))
+            assert q.qsize() == 1
+
+        with session_scope(engine) as session:
+            rows = query_audit_events(session, event_type="mqtt_schema_error")
+            assert len(rows) == 2
+    finally:
+        stream_mgr.unsubscribe(q)
+        stream_mgr.set_loop(None)
+        loop.close()
+        engine.dispose()

@@ -5,6 +5,7 @@ import os
 import shutil
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -288,27 +289,38 @@ def test_live_mosquitto_end_to_end_ingestion_and_source_toggle(tmp_path: Path) -
         app = create_app(settings)
 
         with TestClient(app) as client:
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline:
-                if client.get("/api/health").json()["mqtt_connected"] is True:
-                    break
-                time.sleep(0.05)
+            assert app.state.pipeline.wait_connected(timeout=5.0) is True
             assert client.get("/api/health").json()["mqtt_connected"] is True
+            assert app.state.pipeline.is_connected is True
+            assert app.state.pipeline.subscribed is True
 
             pub_client = mqtt.Client(
                 mqtt.CallbackAPIVersion.VERSION2,
                 client_id="gridguard-test-publisher",
             )
             received_cmds: list[dict] = []
+            pub_connected = threading.Event()
+            pub_subscribed = threading.Event()
+
+            def _on_pub_connect(_client, _userdata, _flags, reason_code, _properties=None):
+                if reason_code == 0 or getattr(reason_code, "value", None) == 0:
+                    pub_connected.set()
+                    _client.subscribe("gridguard/lab1/esp32-01/cmd", qos=1)
+
+            def _on_pub_subscribe(_client, _userdata, _mid, _reason_codes, _properties=None):
+                pub_subscribed.set()
 
             def _on_test_msg(_client, _userdata, message):
                 if message.topic == "gridguard/lab1/esp32-01/cmd":
                     received_cmds.append(json.loads(message.payload.decode("utf-8")))
 
+            pub_client.on_connect = _on_pub_connect
+            pub_client.on_subscribe = _on_pub_subscribe
             pub_client.on_message = _on_test_msg
             pub_client.connect("127.0.0.1", port, keepalive=30)
-            pub_client.subscribe("gridguard/lab1/esp32-01/cmd", qos=1)
             pub_client.loop_start()
+            assert pub_connected.wait(timeout=5.0) is True
+            assert pub_subscribed.wait(timeout=5.0) is True
 
             sim_msg = _telemetry_payload(
                 source="simulator",

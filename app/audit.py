@@ -36,6 +36,14 @@ def _unwrap_str(value: Any) -> str | None:
     return str(value)
 
 
+def _truncate(value: str | None, max_len: int) -> str | None:
+    if value is None:
+        return None
+    if len(value) <= max_len:
+        return value
+    return value[:max_len]
+
+
 def serialize_audit_log(record: AuditLog) -> dict[str, Any]:
     try:
         details = json.loads(record.details_json) if record.details_json else {}
@@ -78,26 +86,29 @@ def log_audit_event(
     )
     details_json = json.dumps(details or {}, allow_nan=False, separators=(",", ":"))
 
+    resolved_source = _truncate(_unwrap_str(source), 32)
+    resolved_node = _truncate(node, 64)
+    resolved_summary = _truncate(summary, 512) or ""
+
     record = AuditLog(
         ts=resolved_ts,
         epoch_ms=resolved_epoch_ms,
         event_type=event_type,
         severity=_unwrap_str(severity) or "info",
-        source=_unwrap_str(source),
-        node=node,
+        source=resolved_source,
+        node=resolved_node,
         actor=actor,
-        summary=summary,
+        summary=resolved_summary,
         details_json=details_json,
     )
     session.add(record)
     if commit:
         session.commit()
         session.refresh(record)
+        if stream_manager is not None:
+            stream_manager.publish_sync("audit", serialize_audit_log(record))
     else:
         session.flush()
-
-    if stream_manager is not None:
-        stream_manager.publish_sync("audit", serialize_audit_log(record))
 
     return record
 
