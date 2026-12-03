@@ -252,23 +252,47 @@ export function DashboardShell({
         sourceRes,
       ] = results;
 
-      const fulfilledCount = results.filter(
+      const hasTelemetryPayload =
+        latestRes.status === "fulfilled" && latestRes.value !== null;
+      const nonLatestResults = [
+        healthRes,
+        historyRes,
+        loadsRes,
+        incidentsRes,
+        approvalsRes,
+        auditRes,
+        latencyRes,
+        policyRes,
+        sourceRes,
+      ];
+      const nonLatestFulfilledCount = nonLatestResults.filter(
         (r) => r.status === "fulfilled"
       ).length;
+      const isReachable =
+        healthRes.status === "fulfilled" ||
+        hasTelemetryPayload ||
+        nonLatestFulfilledCount > 0;
+
       const nonAbortErrors = results
         .filter((r): r is PromiseRejectedResult => r.status === "rejected")
         .map((r) => r.reason)
         .filter((reason) => !isAbortError(reason));
 
-      if (fulfilledCount === 0 && nonAbortErrors.length > 0) {
+      if (!isReachable && nonAbortErrors.length > 0) {
         setBackendReachable(false);
         setConnectionError(extractErrorMessage(nonAbortErrors[0]));
+        setLatestTelemetry(null);
+        setTelemetryHistory([]);
+        setLoads([]);
+        setHealth(null);
+        setLatencyMetrics(null);
+        setSourceState(null);
         setIsLoading(false);
         setIsRefreshing(false);
         return;
       }
 
-      if (fulfilledCount > 0) {
+      if (isReachable) {
         setBackendReachable(true);
         setConnectionError(null);
         setLastUpdatedAt(new Date().toISOString());
@@ -329,7 +353,15 @@ export function DashboardShell({
     };
   }, [fetchSnapshot]);
 
+  const fetchSnapshotRef = React.useRef(fetchSnapshot);
   React.useEffect(() => {
+    fetchSnapshotRef.current = fetchSnapshot;
+  }, [fetchSnapshot]);
+
+  React.useEffect(() => {
+    let active = true;
+    let prevStreamStatus: StreamConnectionStatus = "disconnected";
+
     const handleStreamEvent = (event: StreamEvent) => {
       switch (event.type) {
         case "connected":
@@ -382,13 +414,22 @@ export function DashboardShell({
       sseUrl: getSseUrl(),
       onEvent: handleStreamEvent,
       onStatusChange: (status, transport) => {
+        if (!active) return;
+        const wasLive =
+          prevStreamStatus === "connected" ||
+          prevStreamStatus === "fallback_sse";
+        prevStreamStatus = status;
         setStreamStatus(status);
         setStreamTransport(transport);
+        if (wasLive && (status === "reconnecting" || status === "error")) {
+          void fetchSnapshotRef.current(undefined, false);
+        }
       },
     });
 
     client.connect();
     return () => {
+      active = false;
       client.disconnect();
     };
   }, []);

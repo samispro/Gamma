@@ -45,7 +45,12 @@ export type ApprovalStatus =
 
 export type AuditSeverity = "info" | "warning" | "critical" | "error";
 
-export type AgentMode = "anthropic" | "offline_fallback";
+export type AgentMode =
+  | "groq"
+  | "gemini"
+  | "openrouter"
+  | "ollama"
+  | "offline_fallback";
 
 export type RecoveryStatus =
   | "pending"

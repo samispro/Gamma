@@ -99,12 +99,17 @@ export function OperatorConsole({
     }
   }, [activeScenario]);
 
-  const activeSource = sourceState?.source ?? health?.active_source ?? "simulator";
+  const activeSource = sourceState?.source ?? health?.active_source ?? null;
   const activeNode =
     sourceState?.active_node ??
     sourceState?.node ??
     health?.active_node ??
-    (activeSource === "esp32" ? "esp32-01" : "sim-01");
+    (activeSource === "esp32"
+      ? "esp32-01"
+      : activeSource === "simulator"
+        ? "sim-01"
+        : null);
+  const hasKnownSource = activeSource !== null;
 
   const dbConnected =
     health?.db_connected ?? health?.database_ok ?? health?.db_ok;
@@ -125,12 +130,20 @@ export function OperatorConsole({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Badge
-              variant={activeSource === "esp32" ? "default" : "secondary"}
+              variant={
+                activeSource === "esp32"
+                  ? "default"
+                  : hasKnownSource
+                    ? "secondary"
+                    : "outline"
+              }
               data-testid="active-source-badge"
               className="gap-1.5 font-mono"
             >
               <Cpu className="h-3 w-3" />
-              {activeSource} · {activeNode}
+              {hasKnownSource
+                ? `${activeSource}${activeNode ? ` · ${activeNode}` : ""}`
+                : "source unknown"}
             </Badge>
             {judgeMode && <Badge variant="outline">Read-Only</Badge>}
           </div>

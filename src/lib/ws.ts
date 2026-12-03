@@ -365,7 +365,7 @@ export class GridGuardStreamClient {
     this.closeEventSource();
 
     const url = this.sseUrl ?? getSseUrl();
-    this.setStatus("fallback_sse", "sse");
+    this.setStatus("connecting", "sse");
 
     let source: EventSource;
     try {
