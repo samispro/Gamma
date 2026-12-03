@@ -125,7 +125,8 @@ class CommandValidator {
 
  private:
   bool has_anchor_ = false;
-  int64_t anchor_offset_ms_ = 0;
+  int64_t anchor_epoch_ms_ = 0;
+  uint32_t anchor_uptime_ms_ = 0;
   int64_t max_seen_epoch_ms_ = 0;
 };
 

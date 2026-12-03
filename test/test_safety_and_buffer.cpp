@@ -334,6 +334,31 @@ void test_command_validation_and_expiry() {
   EXPECT_TRUE(engine.state().relay_on[0]);
 }
 
+void test_pre_ntp_clock_anchor_rollover() {
+  SafetyEngine engine;
+  CommandValidator validator;
+
+  // Anchor pre-NTP clock right before 32-bit millis() wraparound.
+  validator.sync_clock_anchor(1796286159000LL, 0xFFFFFFF0U);
+
+  // At 0x00001000U (elapsed = 4112 ms -> est_now = 1796286163112), command expiring at 1796286165000 is valid.
+  CommandInput non_expired = make_cmd("cmd-roll-ok", CommandAction::ShedLoad, "load_4",
+                                      1796286160000LL, 1796286165000LL, 5000,
+                                      0, false, 0x00001000U, 0x00001000U);
+  EXPECT_EQ(engine.apply_command(non_expired, validator).status, AckStatus::Ok);
+  EXPECT_FALSE(engine.state().relay_on[3]);
+
+  // Re-anchor at 0xFFFFFFF0U and validate an expired command across wraparound at 0x00002705U
+  // (elapsed = 10005 ms -> est_now = 1796286169005 > 1796286165000 -> RejectedExpired).
+  validator.reset();
+  validator.sync_clock_anchor(1796286159000LL, 0xFFFFFFF0U);
+  CommandInput expired = make_cmd("cmd-roll-exp", CommandAction::ShedLoad, "load_3",
+                                  1796286160000LL, 1796286165000LL, 5000,
+                                  0, false, 0x00002700U, 0x00002705U);
+  EXPECT_EQ(engine.apply_command(expired, validator).status, AckStatus::RejectedExpired);
+  EXPECT_TRUE(engine.state().relay_on[2]);
+}
+
 void test_ring_buffer_fifo_and_overwrite() {
   RingBuffer<TelemetrySnapshot, 150> rb;
   EXPECT_EQ(rb.capacity(), size_t{150});
@@ -402,6 +427,7 @@ int main() {
   test_over_temperature_hysteresis_and_sensor_faults();
   test_comm_loss_safe_state_and_wraparound();
   test_command_validation_and_expiry();
+  test_pre_ntp_clock_anchor_rollover();
   test_ring_buffer_fifo_and_overwrite();
   test_running_stats_welford();
 

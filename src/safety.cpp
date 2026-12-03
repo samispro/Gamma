@@ -111,7 +111,8 @@ SafetyConfig default_safety_config() {
 
 void CommandValidator::reset() {
   has_anchor_ = false;
-  anchor_offset_ms_ = 0;
+  anchor_epoch_ms_ = 0;
+  anchor_uptime_ms_ = 0;
   max_seen_epoch_ms_ = 0;
 }
 
@@ -120,7 +121,8 @@ void CommandValidator::sync_clock_anchor(int64_t epoch_ms, uint32_t uptime_ms) {
     return;
   }
   has_anchor_ = true;
-  anchor_offset_ms_ = epoch_ms - static_cast<int64_t>(uptime_ms);
+  anchor_epoch_ms_ = epoch_ms;
+  anchor_uptime_ms_ = uptime_ms;
   if (epoch_ms > max_seen_epoch_ms_) {
     max_seen_epoch_ms_ = epoch_ms;
   }
@@ -191,7 +193,8 @@ AckStatus CommandValidator::validate(const CommandInput& cmd,
     sync_clock_anchor(cmd.now_epoch_ms, cmd.now_uptime_ms);
   } else {
     if (has_anchor_) {
-      const int64_t est_now_ms = static_cast<int64_t>(cmd.now_uptime_ms) + anchor_offset_ms_;
+      const uint32_t elapsed_ms = cmd.now_uptime_ms - anchor_uptime_ms_;
+      const int64_t est_now_ms = anchor_epoch_ms_ + static_cast<int64_t>(elapsed_ms);
       if (cmd.has_expires_at_ms && est_now_ms > cmd.expires_at_ms) {
         copy_cstr(out_detail, detail_size, "command expired against estimated broker clock");
         return AckStatus::RejectedExpired;
