@@ -69,7 +69,8 @@ inline constexpr const char* kMqttUsername = MQTT_USERNAME;
 inline constexpr const char* kMqttPassword = MQTT_PASSWORD;
 inline constexpr uint16_t kMqttBufferSize = 2048U;
 inline constexpr uint16_t kMqttKeepAliveSec = 10U;
-inline constexpr uint16_t kMqttSocketTimeoutSec = 5U;
+inline constexpr uint16_t kMqttSocketTimeoutSec = 1U;
+inline constexpr int32_t kMqttTcpConnectTimeoutMs = 500;
 inline constexpr uint32_t kMqttReconnectIntervalMs = 5000U;
 
 inline constexpr const char* kTopicTelemetry = "gridguard/" GRIDGUARD_SITE "/" GRIDGUARD_NODE "/telemetry";

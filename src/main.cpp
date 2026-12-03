@@ -97,6 +97,14 @@ void applyRelayStates(const SafetyState& state) {
   }
 }
 
+void evaluateSafetyAndApplyRelays(uint32_t now_ms) {
+  g_last_safety_eval_ms = now_ms;
+  g_latest_sensors.broker_connected = g_mqtt.connected();
+  g_latest_sensors.now_ms = now_ms;
+  const SafetyState& st = g_safety.evaluate(g_latest_sensors);
+  applyRelayStates(st);
+}
+
 void getCurrentTimeInfo(int64_t& out_epoch_ms,
                         bool& out_clock_synced,
                         char* out_iso,
@@ -200,14 +208,29 @@ void onMqttMessage(char* topic, uint8_t* payload, unsigned int length) {
   }
 
   if (!doc["epoch_ms"].isNull()) {
+    if (!doc["epoch_ms"].is<int64_t>()) {
+      publishAck(cmd.cmd_id, AckStatus::RejectedInvalid, "invalid epoch_ms type", now_epoch_ms,
+                 ts_iso);
+      return;
+    }
     cmd.epoch_ms = doc["epoch_ms"].as<int64_t>();
     cmd.has_epoch_ms = true;
   }
   if (!doc["expires_at_ms"].isNull()) {
+    if (!doc["expires_at_ms"].is<int64_t>()) {
+      publishAck(cmd.cmd_id, AckStatus::RejectedInvalid, "invalid expires_at_ms type",
+                 now_epoch_ms, ts_iso);
+      return;
+    }
     cmd.expires_at_ms = doc["expires_at_ms"].as<int64_t>();
     cmd.has_expires_at_ms = true;
   }
   if (!doc["ttl_ms"].isNull()) {
+    if (!doc["ttl_ms"].is<int64_t>()) {
+      publishAck(cmd.cmd_id, AckStatus::RejectedInvalid, "invalid ttl_ms type", now_epoch_ms,
+                 ts_iso);
+      return;
+    }
     cmd.ttl_ms = doc["ttl_ms"].as<int64_t>();
     cmd.has_ttl_ms = true;
   }
@@ -284,6 +307,20 @@ void stepMqttConnection(uint32_t now_ms) {
   }
   g_last_mqtt_attempt_ms = now_ms;
 
+  // Enforce local safety before and after network connect attempts so safety is never starved.
+  evaluateSafetyAndApplyRelays(millis());
+
+  if (!g_wifi_client.connected()) {
+    g_wifi_client.stop();
+    if (g_wifi_client.connect(cfg::kMqttBrokerHost, cfg::kMqttBrokerPort,
+                              cfg::kMqttTcpConnectTimeoutMs) != 1) {
+      g_wifi_client.stop();
+      evaluateSafetyAndApplyRelays(millis());
+      return;
+    }
+    g_wifi_client.setTimeout(cfg::kMqttSocketTimeoutSec);
+  }
+
   char lwt_payload[96];
   std::snprintf(lwt_payload, sizeof(lwt_payload),
                 "{\"node\":\"%s\",\"status\":\"offline\",\"ts\":0}", cfg::kNode);
@@ -298,9 +335,14 @@ void stepMqttConnection(uint32_t now_ms) {
   } else {
     connected = g_mqtt.connect(client_id, cfg::kTopicStatus, 1, true, lwt_payload);
   }
+  if (!connected) {
+    g_wifi_client.stop();
+  }
+
+  evaluateSafetyAndApplyRelays(millis());
 
   if (connected) {
-    g_safety.record_broker_contact(now_ms);
+    g_safety.record_broker_contact(millis());
     char online_payload[128];
     std::snprintf(online_payload, sizeof(online_payload),
                   "{\"node\":\"%s\",\"status\":\"online\",\"firmware_version\":\"%s\"}",
@@ -329,11 +371,10 @@ void sampleVibration(float& out_rms_g,
   RunningStats sy;
   RunningStats sz;
 
-  uint32_t next_us = micros();
+  uint32_t next_us = micros() + cfg::kVibSamplePeriodUs;
   uint16_t valid_samples = 0U;
 
   for (uint16_t i = 0; i < cfg::kVibFftSamples; ++i) {
-    next_us += cfg::kVibSamplePeriodUs;
     sensors_event_t a;
     sensors_event_t g;
     sensors_event_t temp;
@@ -361,12 +402,22 @@ void sampleVibration(float& out_rms_g,
       peak_mag = mag;
     }
 
+    if ((i % 64U) == 63U) {
+      evaluateSafetyAndApplyRelays(millis());
+    }
+
+    const uint32_t now_us = micros();
+    if (static_cast<int32_t>(now_us - next_us) >
+        static_cast<int32_t>(cfg::kVibSamplePeriodUs * 4U)) {
+      next_us = now_us + cfg::kVibSamplePeriodUs;
+    }
     while (static_cast<int32_t>(micros() - next_us) < 0) {
       const int32_t rem = static_cast<int32_t>(next_us - micros());
       if (rem > 60) {
         delayMicroseconds(50);
       }
     }
+    next_us += cfg::kVibSamplePeriodUs;
   }
 
   if (valid_samples < (cfg::kVibFftSamples / 2U)) {
@@ -401,9 +452,17 @@ void sampleVibration(float& out_rms_g,
     }
   }
 
-  out_rms_g = static_cast<float>(std::sqrt(sum_sq_mag / static_cast<double>(cfg::kVibFftSamples)));
+  out_rms_g = static_cast<float>(std::sqrt(sum_sq_mag / static_cast<double>(valid_samples)));
   out_peak_g = peak_mag;
-  out_dom_freq_hz = (max_mag < 1e-3) ? 0.0f : static_cast<float>(g_fft.majorPeak());
+  if (max_mag < 1e-3) {
+    out_dom_freq_hz = 0.0f;
+  } else {
+    double dom = g_fft.majorPeak();
+    if (!std::isfinite(dom) || dom < 0.0) {
+      dom = 0.0;
+    }
+    out_dom_freq_hz = static_cast<float>(dom);
+  }
   out_valid = true;
 }
 
@@ -524,6 +583,7 @@ void setup() {
   WiFi.setAutoReconnect(false);
   beginWifiConnect(cfg::kWifiPrimarySsid, cfg::kWifiPrimaryPass, WifiState::TryPrimary, millis());
 
+  g_wifi_client.setTimeout(cfg::kMqttSocketTimeoutSec);
   g_mqtt.setServer(cfg::kMqttBrokerHost, cfg::kMqttBrokerPort);
   g_mqtt.setCallback(onMqttMessage);
   g_mqtt.setBufferSize(cfg::kMqttBufferSize);
@@ -541,11 +601,7 @@ void loop() {
 
   // Evaluate local safety periodically even between 1 Hz telemetry ticks.
   if ((now_ms - g_last_safety_eval_ms) >= 50U) {
-    g_last_safety_eval_ms = now_ms;
-    g_latest_sensors.broker_connected = g_mqtt.connected();
-    g_latest_sensors.now_ms = now_ms;
-    const SafetyState& st = g_safety.evaluate(g_latest_sensors);
-    applyRelayStates(st);
+    evaluateSafetyAndApplyRelays(now_ms);
   }
 
   // Bounded ring-buffer flush while connected.
@@ -556,9 +612,7 @@ void loop() {
     g_last_telemetry_ms = now_ms;
 
     // Evaluate safety and pump MQTT immediately before the 320 ms vibration burst.
-    g_latest_sensors.broker_connected = g_mqtt.connected();
-    g_latest_sensors.now_ms = millis();
-    applyRelayStates(g_safety.evaluate(g_latest_sensors));
+    evaluateSafetyAndApplyRelays(millis());
     g_mqtt.loop();
 
     float rms_g = 0.0f;
