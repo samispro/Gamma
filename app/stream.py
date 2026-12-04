@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from collections import deque
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any
@@ -24,6 +25,7 @@ class StreamManager:
     def __init__(self, max_queue_size: int = 200) -> None:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._recent_events: deque[dict[str, Any]] = deque(maxlen=max(1, max_queue_size))
         self._lock = threading.Lock()
         self._max_queue_size = max_queue_size
 
@@ -35,6 +37,13 @@ class StreamManager:
     def subscriber_count(self) -> int:
         with self._lock:
             return len(self._subscribers)
+
+    def get_recent_events(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            items = list(self._recent_events)
+        if limit <= 0:
+            return []
+        return items[-limit:]
 
     def subscribe(self, maxsize: int | None = None) -> asyncio.Queue[dict[str, Any]]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
@@ -73,24 +82,32 @@ class StreamManager:
             "data": data,
         }
         with self._lock:
+            self._recent_events.append(envelope)
             loop = self._loop
             has_subscribers = bool(self._subscribers)
 
         if not has_subscribers:
             return envelope
 
-        if loop is None:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
 
         if loop is not None and not loop.is_closed():
-            try:
-                loop.call_soon_threadsafe(self._dispatch_to_subscribers, envelope)
-            except RuntimeError:
-                pass
+            if running_loop is loop:
+                self._dispatch_to_subscribers(envelope)
+            else:
+                try:
+                    loop.call_soon_threadsafe(self._dispatch_to_subscribers, envelope)
+                except RuntimeError:
+                    self._dispatch_to_subscribers(envelope)
+        else:
+            self._dispatch_to_subscribers(envelope)
         return envelope
+
+    def broadcast_sync(self, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        return self.publish_sync(event_type, data)
 
     async def publish(self, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
         envelope: dict[str, Any] = {
@@ -98,8 +115,13 @@ class StreamManager:
             "ts": utc_now_iso(),
             "data": data,
         }
+        with self._lock:
+            self._recent_events.append(envelope)
         self._dispatch_to_subscribers(envelope)
         return envelope
+
+    async def broadcast(self, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        return await self.publish(event_type, data)
 
 
 async def websocket_stream_handler(
@@ -140,7 +162,7 @@ async def websocket_stream_handler(
                         "data": {},
                     }
                 )
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
         stream_manager.unsubscribe(queue)
@@ -185,5 +207,7 @@ async def sse_event_generator(
                 yield f"event: {event.get('type', 'message')}\ndata: {payload}\n\n"
             except asyncio.TimeoutError:
                 yield ": keepalive\n\n"
+    except asyncio.CancelledError:
+        pass
     finally:
         stream_manager.unsubscribe(queue)

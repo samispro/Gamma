@@ -7,20 +7,43 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, WebSocket
+from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 from sqlmodel import Session, select
 
+from app.action_gate import (
+    ActionGate,
+    ApprovalConflictError,
+    ApprovalNotFoundError,
+    ApprovalPolicyError,
+)
+from app.ai_agent import AIAgentOrchestrator
 from app.anomaly_detector import DetectorConfig, RollingBaselineAnomalyDetector
 from app.audit import query_audit_events, record_audit_safe, serialize_audit_log
+from app.command_dispatcher import CommandDispatcher
 from app.config import Settings, get_settings
 from app.database import configure_database, get_session, init_db
-from app.models import LoadState, TelemetryRecord
+from app.incident_reporter import IncidentReporter
+from app.models import ApprovalRequest, LoadState, TelemetryRecord
 from app.mqtt_client import GridGuardMQTTPipeline, SourceManager
 from app.policy_engine import PolicyEngine
-from app.schemas import SourceStateResponse, SourceSwitchRequest, SourceType
+from app.recovery_verifier import RecoveryVerifier
+from app.schemas import (
+    AckPayload,
+    AnomalyResult,
+    ApprovalDecisionBody,
+    ApprovalDecisionResponse,
+    IncidentOut,
+    LatencyMetricsOut,
+    SimulatorScenarioRequest,
+    SimulatorScenarioResponse,
+    SourceStateResponse,
+    SourceSwitchRequest,
+    SourceType,
+    TelemetryPayload,
+)
 from app.stream import (
     StreamManager,
     sse_event_generator,
@@ -70,6 +93,23 @@ async def _watchdog_loop(app: FastAPI, interval_s: float = 2.0) -> None:
             raise
         except Exception:
             logger.exception("Error inside timeout watchdog loop")
+
+
+async def _m4_maintenance_loop(app: FastAPI, interval_s: float = 0.5) -> None:
+    while True:
+        await asyncio.sleep(interval_s)
+        try:
+            action_gate: ActionGate = app.state.action_gate
+            dispatcher: CommandDispatcher = app.state.command_dispatcher
+            verifier: RecoveryVerifier = app.state.recovery_verifier
+
+            action_gate.check_expired_approvals()
+            dispatcher.check_retries_and_timeouts()
+            verifier.check_expired_verifications()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Error inside M4 periodic maintenance loop")
 
 
 def build_core_router() -> APIRouter:
@@ -235,11 +275,106 @@ def build_core_router() -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @router.get("/api/incidents")
+    def get_incidents(
+        request: Request,
+        status: str | None = None,
+        source: str | None = None,
+        limit: int = Query(50, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any]:
+        reporter: IncidentReporter = request.app.state.incident_reporter
+        items = reporter.list_incidents(
+            status=status,
+            source=source,
+            limit=limit,
+            offset=offset,
+        )
+        return {
+            "count": len(items),
+            "items": [item.model_dump(mode="json") for item in items],
+        }
+
+    @router.get("/api/incidents/{incident_id}", response_model=IncidentOut)
+    def get_incident_by_id(
+        incident_id: int,
+        request: Request,
+    ) -> IncidentOut:
+        reporter: IncidentReporter = request.app.state.incident_reporter
+        item = reporter.get_incident(incident_id)
+        if item is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Incident {incident_id} not found",
+            )
+        return item
+
+    @router.get("/api/approvals")
+    def get_approvals(
+        request: Request,
+        status: str | None = None,
+        source: str | None = None,
+        limit: int = Query(100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        action_gate: ActionGate = request.app.state.action_gate
+        items = action_gate.list_approvals(status=status, source=source, limit=limit)
+        return {
+            "count": len(items),
+            "items": [item.model_dump(mode="json") for item in items],
+        }
+
+    @router.post("/api/approvals/{approval_id}/approve", response_model=ApprovalDecisionResponse)
+    def approve_request(
+        approval_id: int,
+        request: Request,
+        body: ApprovalDecisionBody | None = Body(default=None),
+    ) -> ApprovalDecisionResponse:
+        action_gate: ActionGate = request.app.state.action_gate
+        resolved_body = body or ApprovalDecisionBody()
+        telem_payload: TelemetryPayload | None = None
+        with Session(request.app.state.engine) as db_sess:
+            row = db_sess.get(ApprovalRequest, approval_id)
+            if row is not None:
+                telem_payload = request.app.state.latest_telemetry_payloads.get(row.source)
+        try:
+            return action_gate.approve(
+                approval_id,
+                actor=resolved_body.resolved_actor,
+                note=resolved_body.note,
+                telemetry=telem_payload,
+            )
+        except ApprovalNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ApprovalConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ApprovalPolicyError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/approvals/{approval_id}/deny", response_model=ApprovalDecisionResponse)
+    def deny_request(
+        approval_id: int,
+        request: Request,
+        body: ApprovalDecisionBody | None = Body(default=None),
+    ) -> ApprovalDecisionResponse:
+        action_gate: ActionGate = request.app.state.action_gate
+        resolved_body = body or ApprovalDecisionBody()
+        try:
+            return action_gate.deny(
+                approval_id,
+                actor=resolved_body.resolved_actor,
+                note=resolved_body.note,
+            )
+        except ApprovalNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ApprovalConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @router.get("/api/audit")
     def get_audit(
         event_type: str | None = None,
         severity: str | None = None,
         source: str | None = None,
+        search: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
         session: Session = Depends(get_session),
@@ -249,6 +384,7 @@ def build_core_router() -> APIRouter:
             event_type=event_type,
             severity=severity,
             source=source,
+            search=search,
             limit=limit,
             offset=offset,
         )
@@ -257,6 +393,66 @@ def build_core_router() -> APIRouter:
             "count": len(items),
             "items": items,
         }
+
+    @router.get("/api/metrics/latency", response_model=LatencyMetricsOut)
+    def get_latency_metrics(
+        request: Request,
+        source: SourceType | None = None,
+        limit: int = Query(50, ge=1, le=500),
+    ) -> LatencyMetricsOut:
+        dispatcher: CommandDispatcher = request.app.state.command_dispatcher
+        return dispatcher.get_latency_metrics(
+            source=source.value if source is not None else None,
+            limit=limit,
+        )
+
+    @router.post("/api/simulator/scenario", response_model=SimulatorScenarioResponse)
+    def trigger_simulator_scenario(
+        body: SimulatorScenarioRequest,
+        request: Request,
+    ) -> SimulatorScenarioResponse:
+        pipeline: GridGuardMQTTPipeline = request.app.state.pipeline
+        source_mgr: SourceManager = request.app.state.source_manager
+        stream_mgr: StreamManager = request.app.state.stream_manager
+        engine = request.app.state.engine
+
+        sim_node = source_mgr.node_for_source("simulator")
+        control_payload = {
+            "scenario": body.scenario,
+            "skip_warmup": True,
+            "reset_relays": True,
+        }
+        published = pipeline.publish_sim_control(sim_node, control_payload)
+        started_at = utc_now_iso()
+
+        record_audit_safe(
+            event_type="simulator_scenario_triggered",
+            severity="info",
+            source="simulator",
+            node=sim_node,
+            actor="operator",
+            summary=f"Triggered simulator scenario '{body.scenario}' on {sim_node}",
+            details={
+                "scenario": body.scenario,
+                "node": sim_node,
+                "sim_control_published": published,
+                "started_at": started_at,
+            },
+            stream_manager=stream_mgr,
+            engine=engine,
+        )
+        return SimulatorScenarioResponse(
+            scenario=body.scenario,
+            source="simulator",
+            node=sim_node,
+            started_at=started_at,
+            status="dispatched" if published else "queued",
+            message=(
+                f"Published sim_control for '{body.scenario}' to {sim_node}"
+                if published
+                else f"Scenario '{body.scenario}' logged (MQTT broker offline/disabled)"
+            ),
+        )
 
     @router.websocket("/ws/stream")
     async def ws_stream(websocket: WebSocket) -> None:
@@ -327,6 +523,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             engine=engine,
         )
 
+        ai_agent = AIAgentOrchestrator(
+            settings=resolved_settings,
+            policy_engine=policy_engine,
+            anomaly_detector=anomaly_detector,
+            engine=engine,
+        )
+        incident_reporter = IncidentReporter(
+            stream_manager=stream_manager,
+            engine=engine,
+            dedup_window_s=resolved_settings.incident_dedup_window_s,
+        )
+        recovery_verifier = RecoveryVerifier(
+            policy_engine=policy_engine,
+            stream_manager=stream_manager,
+            engine=engine,
+            incident_reporter=incident_reporter,
+            verification_window_s=resolved_settings.recovery_window_s,
+        )
+        command_dispatcher = CommandDispatcher(
+            pipeline=pipeline,
+            policy_engine=policy_engine,
+            stream_manager=stream_manager,
+            engine=engine,
+            ttl_ms=resolved_settings.command_ttl_ms,
+            ack_timeout_s=resolved_settings.command_ack_timeout_s,
+            max_retries=resolved_settings.command_max_retries,
+            recovery_verifier=recovery_verifier,
+        )
+        action_gate = ActionGate(
+            policy_engine=policy_engine,
+            command_dispatcher=command_dispatcher,
+            stream_manager=stream_manager,
+            engine=engine,
+            incident_reporter=incident_reporter,
+            recovery_verifier=recovery_verifier,
+        )
+
         app.state.settings = resolved_settings
         app.state.engine = engine
         app.state.policy_engine = policy_engine
@@ -334,12 +567,90 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.anomaly_detector = anomaly_detector
         app.state.source_manager = source_manager
         app.state.pipeline = pipeline
+        app.state.ai_agent = ai_agent
+        app.state.incident_reporter = incident_reporter
+        app.state.recovery_verifier = recovery_verifier
+        app.state.command_dispatcher = command_dispatcher
+        app.state.action_gate = action_gate
+        app.state.latest_telemetry_payloads = {}
         app.state.start_time = time.monotonic()
+
+        def _on_telemetry_hook(payload: TelemetryPayload, anomaly: AnomalyResult) -> None:
+            app.state.latest_telemetry_payloads[payload.source.value] = payload
+            recovery_verifier.evaluate_telemetry(payload, anomaly)
+
+        def _on_ack_hook(ack: AckPayload) -> None:
+            ack_result = command_dispatcher.handle_ack(ack)
+            event_payload = ack.model_dump(mode="json")
+            if ack_result is not None:
+                event_payload.update(ack_result)
+            stream_manager.publish_sync("command_ack", event_payload)
+
+        def _on_anomaly_hook(
+            anomaly: AnomalyResult,
+            telemetry: TelemetryPayload | None,
+        ) -> None:
+            if not anomaly.detected:
+                return
+            if telemetry is not None:
+                node = telemetry.node
+                source = telemetry.source.value
+                site = telemetry.site
+            else:
+                node = source_manager.active_node
+                source = source_manager.active_source
+                site = resolved_settings.mqtt_site
+
+            diag = ai_agent.investigate(
+                anomaly=anomaly,
+                telemetry=telemetry,
+                source=source,
+                node=node,
+            )
+            record_audit_safe(
+                event_type="ai_diagnosis",
+                severity=anomaly.severity.value,
+                source=source,
+                node=node,
+                actor="ai_agent",
+                summary=(
+                    f"AI diagnosis ({diag.mode}): {diag.diagnosis.value} "
+                    f"(conf={diag.confidence:.2f}, action={diag.recommended_action})"
+                ),
+                details=diag.model_dump(mode="json"),
+                stream_manager=stream_manager,
+                engine=engine,
+            )
+            incident, _ = incident_reporter.create_or_update_incident(
+                source=source,
+                node=node,
+                site=site,
+                anomaly=anomaly,
+                diagnosis_output=diag,
+                telemetry=telemetry,
+            )
+            if diag.recommended_action != "none":
+                action_gate.evaluate_and_gate(
+                    source=source,
+                    node=node,
+                    action=diag.recommended_action,
+                    target_load_id=diag.target_load_id,
+                    reason=diag.reasoning,
+                    diagnosis=diag.diagnosis,
+                    confidence=diag.confidence,
+                    telemetry=telemetry,
+                    incident_id=incident.id,
+                )
+
+        pipeline.on_telemetry_hooks.append(_on_telemetry_hook)
+        pipeline.on_ack_hooks.append(_on_ack_hook)
+        pipeline.on_anomaly_hooks.append(_on_anomaly_hook)
 
         if resolved_settings.mqtt_enabled:
             pipeline.start()
 
         watchdog_task = asyncio.create_task(_watchdog_loop(app))
+        maintenance_task = asyncio.create_task(_m4_maintenance_loop(app))
         record_audit_safe(
             event_type="system_startup",
             severity="info",
@@ -351,6 +662,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "mqtt_enabled": resolved_settings.mqtt_enabled,
                 "mqtt_site": resolved_settings.mqtt_site,
                 "active_source": source_manager.active_source,
+                "llm_provider": resolved_settings.llm_provider,
             },
             stream_manager=stream_manager,
             engine=engine,
@@ -359,9 +671,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            maintenance_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await maintenance_task
             watchdog_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await watchdog_task
+            action_gate.shutdown()
             pipeline.stop()
             stream_manager.set_loop(None)
 
