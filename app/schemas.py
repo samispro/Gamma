@@ -317,3 +317,136 @@ class StreamEvent(BaseModel):
     type: str
     ts: str
     data: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentDiagnosisOutput(StrictBaseModel):
+    diagnosis: DiagnosisLabel
+    confidence: FiniteFloat = Field(ge=0.0, le=1.0)
+    evidence_timestamps: list[str] = Field(default_factory=list)
+    recommended_action: Literal[
+        "shed_load", "restore_load", "emergency_cutoff", "ping", "none"
+    ]
+    target_load_id: str | None = None
+    reasoning: str
+    mode: Literal[
+        "groq", "gemini", "openrouter", "ollama", "offline_fallback"
+    ] = "offline_fallback"
+
+
+class IncidentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: str
+    updated_at: str | None = None
+    resolved_at: str | None = None
+    site: str
+    node: str
+    source: str
+    status: str
+    severity: str
+    diagnosis: str
+    confidence: float
+    evidence_timestamps: list[str] = Field(default_factory=list)
+    recommended_action: str
+    target_load_id: str | None = None
+    reasoning: str
+    mode: str
+    agent_mode: str
+    recovery_status: str
+    recovery_detail: str | None = None
+    report_markdown: str
+    summary: str = ""
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApprovalOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    incident_id: int | None = None
+    source: str
+    node: str
+    created_at: str
+    expires_at: str
+    expires_at_epoch_ms: int
+    remaining_seconds: int
+    risk_level: str
+    action: str
+    target_load_id: str | None = None
+    target_load_name: str | None = None
+    reason: str
+    diagnosis: str
+    confidence: float
+    safe_default_action: str
+    timeout_seconds: int
+    status: str
+    decided_at: str | None = None
+    decided_by: str | None = None
+    decision_note: str | None = None
+    policy_validated: bool = True
+    policy_note: str | None = None
+
+
+class ApprovalDecisionBody(BaseModel):
+    actor: str | None = None
+    decided_by: str | None = None
+    note: str | None = None
+
+    @property
+    def resolved_actor(self) -> str:
+        for candidate in (self.decided_by, self.actor):
+            if candidate is not None and candidate.strip():
+                return candidate.strip()
+        return "operator"
+
+
+class ApprovalDecisionResponse(BaseModel):
+    approval: ApprovalOut
+    command_dispatched: bool = False
+    cmd_id: str | None = None
+    message: str = ""
+
+
+class LatencySampleOut(BaseModel):
+    cmd_id: str
+    action: str
+    target_load_id: str | None = None
+    node: str
+    source: str
+    dispatched_at: str
+    acked_at: str | None = None
+    latency_ms: float | None = None
+    ack_status: str
+
+
+class LatencyMetricsOut(BaseModel):
+    latest_ms: float | None = None
+    avg_ms: float | None = None
+    p95_ms: float | None = None
+    min_ms: float | None = None
+    max_ms: float | None = None
+    sample_count: int = 0
+    samples: list[LatencySampleOut] = Field(default_factory=list)
+    updated_at: str | None = None
+
+
+class SimulatorScenarioRequest(BaseModel):
+    scenario: Literal[
+        "normal",
+        "overload",
+        "rotor_imbalance",
+        "overheating",
+        "sensor_dropout",
+        "network_loss",
+        "ambiguous_escalation",
+    ]
+
+
+class SimulatorScenarioResponse(BaseModel):
+    scenario: str
+    source: str
+    node: str
+    started_at: str
+    status: str
+    message: str = ""

@@ -86,7 +86,11 @@ class Incident(SQLModel, table=True):
     reasoning: str = Field(default="", sa_column=Column(Text, nullable=False))
     agent_mode: str = Field(default="offline_fallback", max_length=32)
     report_markdown: str = Field(default="", sa_column=Column(Text, nullable=False))
+    summary: str = Field(default="", max_length=512)
+    recovery_status: str = Field(default="not_applicable", max_length=32)
+    recovery_detail: str | None = Field(default=None, max_length=512)
     created_at: datetime = Field(default_factory=utcnow, index=True)
+    updated_at: datetime = Field(default_factory=utcnow)
     resolved_at: datetime | None = Field(default=None)
 
 
@@ -109,6 +113,8 @@ class ApprovalRequest(SQLModel, table=True):
     expires_at_epoch_ms: int = Field(sa_column=Column(BigInteger, index=True, nullable=False))
     decided_by: str | None = Field(default=None, max_length=64)
     decision_note: str | None = Field(default=None, max_length=255)
+    policy_validated: bool = Field(default=True)
+    policy_note: str | None = Field(default=None, max_length=255)
     created_at: datetime = Field(default_factory=utcnow, index=True)
     decided_at: datetime | None = Field(default=None)
 

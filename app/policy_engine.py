@@ -351,17 +351,24 @@ class PolicyEngine:
                     )
 
                 eff_cap = self.effective_power_cap_w(now=now)
+                nominal_v = (
+                    telemetry.bus_voltage_v
+                    if telemetry.bus_voltage_v > 0
+                    else (
+                        target_telem.voltage_v
+                        if target_telem is not None and target_telem.voltage_v > 0
+                        else 12.0
+                    )
+                )
+                rated_w = max(load_cfg.max_current_a * nominal_v, 0.0)
                 estimated_added_w = 0.0
-                if target_telem is not None and not target_telem.relay_on:
-                    if target_telem.power_w > 0:
+                if target_telem is None:
+                    estimated_added_w = rated_w
+                elif not target_telem.relay_on:
+                    if target_telem.power_w >= 1.0:
                         estimated_added_w = target_telem.power_w
                     else:
-                        nominal_v = (
-                            telemetry.bus_voltage_v
-                            if telemetry.bus_voltage_v > 0
-                            else (target_telem.voltage_v if target_telem.voltage_v > 0 else 12.0)
-                        )
-                        estimated_added_w = max(load_cfg.max_current_a * nominal_v, 0.0)
+                        estimated_added_w = rated_w
                 if telemetry.total_power_w >= eff_cap or (
                     telemetry.total_power_w + estimated_added_w > eff_cap
                 ):

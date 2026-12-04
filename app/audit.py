@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import func, or_
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 
@@ -25,6 +26,20 @@ CANONICAL_AUDIT_EVENT_TYPES = (
     "node_status_change",
     "cmd_ack_received",
     "policy_violation",
+    "ai_diagnosis",
+    "approval_requested",
+    "approval_auto_approved",
+    "approval_approved",
+    "approval_denied",
+    "approval_timeout_safe_default",
+    "command_dispatched",
+    "command_retried",
+    "command_timeout",
+    "recovery_verified",
+    "recovery_failed",
+    "incident_created",
+    "incident_resolved",
+    "simulator_scenario_triggered",
 )
 
 
@@ -154,6 +169,7 @@ def query_audit_events(
     event_type: str | None = None,
     severity: str | None = None,
     source: str | None = None,
+    search: str | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> list[AuditLog]:
@@ -164,6 +180,16 @@ def query_audit_events(
         stmt = stmt.where(AuditLog.severity == _unwrap_str(severity))
     if source:
         stmt = stmt.where(AuditLog.source == _unwrap_str(source))
+    if search and search.strip():
+        needle = search.strip().lower()
+        stmt = stmt.where(
+            or_(
+                func.lower(AuditLog.event_type).contains(needle, autoescape=True),
+                func.lower(AuditLog.actor).contains(needle, autoescape=True),
+                func.lower(AuditLog.summary).contains(needle, autoescape=True),
+                func.lower(AuditLog.details_json).contains(needle, autoescape=True),
+            )
+        )
 
     stmt = stmt.order_by(AuditLog.id.desc()).offset(offset).limit(limit)
     return list(session.exec(stmt).all())

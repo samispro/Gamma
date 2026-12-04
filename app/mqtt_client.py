@@ -464,7 +464,13 @@ class GridGuardMQTTPipeline:
         self, topic: str, payload: str | bytes | bytearray | dict[str, Any]
     ) -> dict[str, Any]:
         parts = topic.split("/")
-        if len(parts) != 4 or parts[0] != "gridguard":
+        if (
+            len(parts) != 4
+            or parts[0] != "gridguard"
+            or not parts[1]
+            or not parts[2]
+            or not parts[3]
+        ):
             return {"accepted": False, "reason": "ignored_topic"}
 
         _, site, node, channel = parts
@@ -516,6 +522,11 @@ class GridGuardMQTTPipeline:
             if parsed.node != node:
                 raise ValueError(
                     f"Payload node {parsed.node!r} does not match topic node {node!r}"
+                )
+            if inferred_source is not None and parsed.source.value != inferred_source:
+                raise ValueError(
+                    f"Payload source {parsed.source.value!r} does not match expected source "
+                    f"{inferred_source!r} for topic node {node!r}"
                 )
         except (ValidationError, ValueError) as exc:
             raw_source = data.get("source")
@@ -1014,5 +1025,21 @@ class GridGuardMQTTPipeline:
 
         encoded = json.dumps(raw_dict, allow_nan=False, separators=(",", ":"))
         topic = f"gridguard/{self.settings.mqtt_site}/{node}/cmd"
+        info = client.publish(topic, encoded, qos=1)
+        return info.rc == mqtt.MQTT_ERR_SUCCESS
+
+    def publish_sim_control(
+        self,
+        node: str,
+        payload: dict[str, Any],
+    ) -> bool:
+        with self._lock:
+            client = self._client
+            connected = self._connected
+        if client is None or not connected:
+            return False
+
+        encoded = json.dumps(payload, allow_nan=False, separators=(",", ":"))
+        topic = f"gridguard/{self.settings.mqtt_site}/{node}/sim_control"
         info = client.publish(topic, encoded, qos=1)
         return info.rc == mqtt.MQTT_ERR_SUCCESS
