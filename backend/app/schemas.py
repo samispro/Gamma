@@ -153,6 +153,21 @@ class LoadPolicyConfig(StrictBaseModel):
     max_current_a: FiniteFloat
     sheddable: bool = True
     critical: bool = False
+    bus_branch: str = "Main Bus"
+    gpio_pin: str = ""
+    ina219_addr: str = ""
+
+
+class CircuitCreateRequest(StrictBaseModel):
+    id: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    name: str = Field(..., min_length=1, max_length=80)
+    priority: int = Field(..., ge=1, le=20)
+    max_current_a: FiniteFloat = Field(..., gt=0.0, le=50.0)
+    sheddable: bool = True
+    critical: bool = False
+    bus_branch: str = Field(default="Main Bus", min_length=1, max_length=64)
+    gpio_pin: str = Field(default="", max_length=32)
+    ina219_addr: str = Field(default="", max_length=32)
 
 
 class ThresholdsConfig(StrictBaseModel):

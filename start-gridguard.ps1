@@ -1,8 +1,14 @@
 param(
+    [switch]$Live,
     [switch]$NoSimulator,
     [switch]$NoBroker,
     [switch]$Prod
 )
+
+if ($Live) {
+    $NoSimulator = $true
+    $env:DEFAULT_ACTIVE_SOURCE = "esp32"
+}
 
 $ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path

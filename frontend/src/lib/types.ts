@@ -342,9 +342,82 @@ export type StreamEvent =
   | { type: "audit"; ts: string; data: AuditLogEntry }
   | { type: "latency"; ts: string; data: LatencyMetrics }
   | { type: "source_changed"; ts: string; data: SourceState }
+  | { type: "topology_updated"; ts: string; data: TopologyResponse }
   | { type: "anomaly"; ts: string; data: Record<string, unknown> }
   | { type: "connected"; ts: string; data?: Record<string, unknown> }
   | { type: "heartbeat"; ts: string; data?: Record<string, unknown> };
+
+export interface CircuitNode {
+  id: string;
+  name: string;
+  priority: number;
+  max_current_a: number;
+  sheddable: boolean;
+  critical: boolean;
+  bus_branch: string;
+  gpio_pin: string;
+  ina219_addr: string;
+  source: TelemetrySource | string;
+  node: string;
+  voltage_v: number;
+  current_a: number;
+  power_w: number;
+  relay_on: boolean;
+  status: string;
+}
+
+export interface TopologyBus {
+  id: string;
+  label: string;
+  total_power_cap_w: number;
+  effective_power_cap_w: number;
+  quiet_hours_active: boolean;
+  bus_voltage_v: number;
+  total_power_w: number;
+  active_source: TelemetrySource | string;
+  active_node: string;
+}
+
+export interface TopologyResponse {
+  bus: TopologyBus;
+  count: number;
+  circuits: CircuitNode[];
+}
+
+export interface CircuitCreateInput {
+  id: string;
+  name: string;
+  priority: number;
+  max_current_a: number;
+  sheddable: boolean;
+  critical: boolean;
+  bus_branch: string;
+  gpio_pin: string;
+  ina219_addr: string;
+}
+
+export interface CircuitTopologyProps {
+  topology: TopologyResponse | null;
+  loads: LoadState[];
+  latestTelemetry: TelemetryPayload | null;
+  policy: PolicyConfig | null;
+  sourceState: SourceState | null;
+  judgeMode: boolean;
+  busy?: boolean;
+  onAddCircuit?: (input: CircuitCreateInput) => Promise<void> | void;
+  onRemoveCircuit?: (loadId: string) => Promise<void> | void;
+}
+
+export interface AutomationFlowProps {
+  latestTelemetry: TelemetryPayload | null;
+  policy: PolicyConfig | null;
+  incidents: Incident[];
+  approvals: ApprovalItem[];
+  auditEntries: AuditLogEntry[];
+  latency: LatencyMetrics | null;
+  sourceState: SourceState | null;
+  streamStatus: StreamConnectionStatus;
+}
 
 export interface PowerCapChartProps {
   history: TelemetryPayload[];

@@ -35,8 +35,10 @@ from app.schemas import (
     AnomalyResult,
     ApprovalDecisionBody,
     ApprovalDecisionResponse,
+    CircuitCreateRequest,
     IncidentOut,
     LatencyMetricsOut,
+    LoadPolicyConfig,
     SimulatorScenarioRequest,
     SimulatorScenarioResponse,
     SourceStateResponse,
@@ -252,6 +254,146 @@ def build_core_router() -> APIRouter:
             "quiet_hours_active": policy_engine.is_quiet_hours(),
             "effective_power_cap_w": policy_engine.effective_power_cap_w(),
         }
+
+    def _build_topology_payload(
+        request: Request,
+        session: Session,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        source_mgr: SourceManager = request.app.state.source_manager
+        policy_engine: PolicyEngine = request.app.state.policy_engine
+        target_source = (source or source_mgr.active_source).strip().lower()
+        target_node = source_mgr.node_for_source(target_source)
+        rows = session.exec(
+            select(LoadState).where(LoadState.source == target_source)
+        ).all()
+        by_id = {row.load_id: row for row in rows}
+        latest_map: dict[str, TelemetryPayload] = getattr(
+            request.app.state, "latest_telemetry_payloads", {}
+        )
+        latest = latest_map.get(target_source)
+
+        circuits: list[dict[str, Any]] = []
+        total_power_w = 0.0
+        for cfg in sorted(policy_engine.config.loads, key=lambda item: (item.priority, item.id)):
+            row = by_id.get(cfg.id)
+            p_w = float(row.power_w) if row else 0.0
+            total_power_w += p_w
+            circuits.append(
+                {
+                    "id": cfg.id,
+                    "name": cfg.name,
+                    "priority": cfg.priority,
+                    "max_current_a": cfg.max_current_a,
+                    "sheddable": cfg.sheddable,
+                    "critical": cfg.critical,
+                    "bus_branch": cfg.bus_branch,
+                    "gpio_pin": cfg.gpio_pin,
+                    "ina219_addr": cfg.ina219_addr,
+                    "source": target_source,
+                    "node": row.node if row else target_node,
+                    "voltage_v": float(row.voltage_v) if row else 0.0,
+                    "current_a": float(row.current_a) if row else 0.0,
+                    "power_w": p_w,
+                    "relay_on": bool(row.relay_on) if row else False,
+                    "status": row.status if row else "unknown",
+                }
+            )
+
+        return {
+            "bus": {
+                "id": "main_bus",
+                "label": "12 V DC Main Bus",
+                "total_power_cap_w": policy_engine.config.total_power_cap_w,
+                "effective_power_cap_w": policy_engine.effective_power_cap_w(),
+                "quiet_hours_active": policy_engine.is_quiet_hours(),
+                "bus_voltage_v": float(latest.bus_voltage_v) if latest else 12.0,
+                "total_power_w": float(latest.total_power_w) if latest else round(total_power_w, 2),
+                "active_source": target_source,
+                "active_node": target_node,
+            },
+            "count": len(circuits),
+            "circuits": circuits,
+        }
+
+    @router.get("/api/topology")
+    def get_topology(
+        request: Request,
+        source: str | None = None,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        return _build_topology_payload(request, session, source=source)
+
+    @router.post("/api/topology/circuits", status_code=201)
+    def add_topology_circuit(
+        body: CircuitCreateRequest,
+        request: Request,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        policy_engine: PolicyEngine = request.app.state.policy_engine
+        source_mgr: SourceManager = request.app.state.source_manager
+        stream_mgr: StreamManager = request.app.state.stream_manager
+        load_cfg = LoadPolicyConfig(
+            id=body.id.strip(),
+            name=body.name.strip(),
+            priority=body.priority,
+            max_current_a=body.max_current_a,
+            sheddable=False if body.critical else body.sheddable,
+            critical=body.critical,
+            bus_branch=body.bus_branch.strip() or "Main Bus",
+            gpio_pin=body.gpio_pin.strip(),
+            ina219_addr=body.ina219_addr.strip(),
+        )
+        try:
+            policy_engine.add_load(load_cfg, persist=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        record_audit_safe(
+            event_type="topology_updated",
+            severity="info",
+            source=source_mgr.active_source,
+            node=source_mgr.active_node,
+            actor="operator",
+            summary=f"Added circuit '{load_cfg.name}' ({load_cfg.id}) on {load_cfg.bus_branch} (P{load_cfg.priority})",
+            details=load_cfg.model_dump(mode="json"),
+            engine=request.app.state.engine,
+            stream_manager=stream_mgr,
+        )
+        topology = _build_topology_payload(request, session)
+        stream_mgr.publish_sync("topology_updated", topology)
+        return topology
+
+    @router.delete("/api/topology/circuits/{load_id}")
+    def delete_topology_circuit(
+        load_id: str,
+        request: Request,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        policy_engine: PolicyEngine = request.app.state.policy_engine
+        source_mgr: SourceManager = request.app.state.source_manager
+        stream_mgr: StreamManager = request.app.state.stream_manager
+        try:
+            removed = policy_engine.remove_load(load_id, persist=True)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        record_audit_safe(
+            event_type="topology_updated",
+            severity="info",
+            source=source_mgr.active_source,
+            node=source_mgr.active_node,
+            actor="operator",
+            summary=f"Removed circuit '{removed.name}' ({removed.id}) from topology",
+            details=removed.model_dump(mode="json"),
+            engine=request.app.state.engine,
+            stream_manager=stream_mgr,
+        )
+        topology = _build_topology_payload(request, session)
+        stream_mgr.publish_sync("topology_updated", topology)
+        return topology
 
     @router.get("/api/source", response_model=SourceStateResponse)
     def get_source(request: Request) -> dict[str, Any]:

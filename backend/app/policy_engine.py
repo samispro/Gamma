@@ -59,6 +59,43 @@ class PolicyEngine:
     def get_load_config(self, load_id: str) -> LoadPolicyConfig | None:
         return self._loads_by_id.get(load_id)
 
+    def save(self) -> None:
+        payload = self._config.model_dump(mode="json")
+        with self._policy_path.open("w", encoding="utf-8") as fh:
+            yaml.safe_dump(payload, fh, sort_keys=False)
+
+    def add_load(self, load_cfg: LoadPolicyConfig, persist: bool = True) -> LoadPolicyConfig:
+        if load_cfg.id in self._loads_by_id:
+            raise ValueError(f"Circuit '{load_cfg.id}' already exists in topology")
+        updated_loads = sorted(
+            [*self._config.loads, load_cfg],
+            key=lambda item: (item.priority, item.id),
+        )
+        self._config = self._config.model_copy(update={"loads": updated_loads})
+        self._loads_by_id = {load.id: load for load in self._config.loads}
+        if persist:
+            self.save()
+        return load_cfg
+
+    def remove_load(self, load_id: str, persist: bool = True) -> LoadPolicyConfig:
+        existing = self._loads_by_id.get(load_id)
+        if existing is None:
+            raise KeyError(f"Circuit '{load_id}' not found in topology")
+        if len(self._config.loads) <= 1:
+            raise ValueError("Cannot remove the last remaining circuit from topology")
+        updated_loads = [load for load in self._config.loads if load.id != load_id]
+        restricted = [lid for lid in self._config.quiet_hours.restricted_loads if lid != load_id]
+        updated_qh = self._config.quiet_hours.model_copy(
+            update={"restricted_loads": restricted}
+        )
+        self._config = self._config.model_copy(
+            update={"loads": updated_loads, "quiet_hours": updated_qh}
+        )
+        self._loads_by_id = {load.id: load for load in self._config.loads}
+        if persist:
+            self.save()
+        return existing
+
     def is_quiet_hours(self, now: datetime | None = None) -> bool:
         qh = self._config.quiet_hours
         if not qh.enabled:

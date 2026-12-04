@@ -4,6 +4,7 @@ import type {
   ApprovalStatus,
   AuditLogEntry,
   AuditQueryParams,
+  CircuitCreateInput,
   HealthResponse,
   Incident,
   LatencyMetrics,
@@ -15,6 +16,7 @@ import type {
   SourceState,
   TelemetryPayload,
   TelemetrySource,
+  TopologyResponse,
 } from "@/lib/types";
 
 const DEFAULT_API_BASE_URL = "http://localhost:8000";
@@ -403,4 +405,28 @@ export async function triggerSimulatorScenario(
     method: "POST",
     body: JSON.stringify({ scenario }),
   });
+}
+
+export async function getTopology(
+  signal?: AbortSignal
+): Promise<TopologyResponse> {
+  return requestJson<TopologyResponse>("/api/topology", { signal });
+}
+
+export async function addTopologyCircuit(
+  input: CircuitCreateInput
+): Promise<TopologyResponse> {
+  return requestJson<TopologyResponse>("/api/topology/circuits", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteTopologyCircuit(
+  loadId: string
+): Promise<TopologyResponse> {
+  return requestJson<TopologyResponse>(
+    `/api/topology/circuits/${encodeURIComponent(loadId)}`,
+    { method: "DELETE" }
+  );
 }

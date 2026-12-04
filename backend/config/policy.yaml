@@ -17,24 +17,36 @@ loads:
     max_current_a: 2.5
     sheddable: false
     critical: true
+    bus_branch: "Thermal Bus"
+    gpio_pin: "GPIO25"
+    ina219_addr: "0x40"
   - id: "load_2"
     name: "Primary Motor"
     priority: 2
     max_current_a: 4.0
     sheddable: true
     critical: false
+    bus_branch: "Drive Bus"
+    gpio_pin: "GPIO26"
+    ina219_addr: "0x41"
   - id: "load_3"
     name: "Aux Heater"
     priority: 3
     max_current_a: 3.5
     sheddable: true
     critical: false
+    bus_branch: "Aux Bus"
+    gpio_pin: "GPIO27"
+    ina219_addr: "0x44"
   - id: "load_4"
     name: "Workshop Lamp"
     priority: 4
     max_current_a: 2.0
     sheddable: true
     critical: false
+    bus_branch: "Lighting Bus"
+    gpio_pin: "GPIO14"
+    ina219_addr: "0x45"
 
 thresholds:
   temperature_warn_c: 60.0

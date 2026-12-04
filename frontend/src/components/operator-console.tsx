@@ -238,15 +238,20 @@ export function OperatorConsole({
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Simulator Scenario Runner
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <span>Simulator Scenario Runner</span>
+                {activeSource === "esp32" && (
+                  <span className="font-normal normal-case text-amber-500">
+                    Muted in Live ESP32 mode
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                 <select
                   data-testid="scenario-select"
                   aria-label="Simulator Scenario"
                   value={selectedScenario}
-                  disabled={busy}
+                  disabled={busy || activeSource === "esp32"}
                   onChange={(e) =>
                     setSelectedScenario(e.target.value as SimulatorScenario)
                   }
@@ -262,7 +267,7 @@ export function OperatorConsole({
                   type="button"
                   size="sm"
                   className="shrink-0"
-                  disabled={busy}
+                  disabled={busy || activeSource === "esp32"}
                   data-testid="scenario-trigger-btn"
                   onClick={() => onTriggerScenario?.(selectedScenario)}
                 >

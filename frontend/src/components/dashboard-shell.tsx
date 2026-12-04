@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { ApprovalQueue } from "@/components/approval-queue";
 import { AuditLog } from "@/components/audit-log";
+import { AutomationFlow } from "@/components/automation-flow";
+import { CircuitTopology } from "@/components/circuit-topology";
 import { IncidentFeed } from "@/components/incident-feed";
 import { LoadCards } from "@/components/load-cards";
 import { MachineHealthCharts } from "@/components/machine-health-charts";
@@ -26,7 +28,9 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import {
   ApiError,
+  addTopologyCircuit,
   approveAction,
+  deleteTopologyCircuit,
   denyAction,
   getApiBaseUrl,
   getApprovals,
@@ -39,6 +43,7 @@ import {
   getPolicy,
   getSource,
   getTelemetryHistory,
+  getTopology,
   setSource,
   triggerSimulatorScenario,
 } from "@/lib/api";
@@ -46,6 +51,7 @@ import type {
   ApprovalItem,
   AuditLogEntry,
   AuditQueryParams,
+  CircuitCreateInput,
   DashboardShellProps,
   HealthResponse,
   Incident,
@@ -59,6 +65,7 @@ import type {
   StreamTransport,
   TelemetryPayload,
   TelemetrySource,
+  TopologyResponse,
 } from "@/lib/types";
 import { formatTimestamp } from "@/lib/utils";
 import { GridGuardStreamClient, getSseUrl, getWsUrl } from "@/lib/ws";
@@ -172,6 +179,7 @@ export function DashboardShell({
     React.useState<LatencyMetrics | null>(null);
   const [policy, setPolicy] = React.useState<PolicyConfig | null>(null);
   const [sourceState, setSourceState] = React.useState<SourceState | null>(null);
+  const [topology, setTopology] = React.useState<TopologyResponse | null>(null);
 
   const [streamStatus, setStreamStatus] =
     React.useState<StreamConnectionStatus>("disconnected");
@@ -200,6 +208,13 @@ export function DashboardShell({
   React.useEffect(() => {
     policyRef.current = policy;
   }, [policy]);
+
+  const activeSourceRef = React.useRef<TelemetrySource | null>(
+    sourceState?.source ?? null
+  );
+  React.useEffect(() => {
+    activeSourceRef.current = sourceState?.source ?? null;
+  }, [sourceState]);
 
   const mountedRef = React.useRef<boolean>(true);
   const unmountControllerRef = React.useRef<AbortController | null>(null);
@@ -269,6 +284,7 @@ export function DashboardShell({
           getLatencyMetrics(snapshotController.signal),
           getPolicy(snapshotController.signal),
           getSource(snapshotController.signal),
+          getTopology(snapshotController.signal),
         ]);
 
         if (!mountedRef.current || snapshotController.signal.aborted) {
@@ -286,6 +302,7 @@ export function DashboardShell({
           latencyRes,
           policyRes,
           sourceRes,
+          topologyRes,
         ] = results;
 
         const hasTelemetryPayload =
@@ -367,6 +384,9 @@ export function DashboardShell({
         if (latencyRes.status === "fulfilled") {
           setLatencyMetrics(latencyRes.value);
         }
+        if (topologyRes.status === "fulfilled") {
+          setTopology(topologyRes.value);
+        }
 
         setIsLoading(false);
         setIsRefreshing(false);
@@ -415,6 +435,10 @@ export function DashboardShell({
         }
         case "telemetry": {
           const payload = event.data;
+          const expectedSource = activeSourceRef.current;
+          if (expectedSource && payload.source !== expectedSource) {
+            break;
+          }
           setBackendReachable(true);
           setConnectionError(null);
           setLatestTelemetry(payload);
@@ -444,7 +468,12 @@ export function DashboardShell({
           break;
         }
         case "source_changed": {
+          activeSourceRef.current = event.data.source;
           setSourceState(event.data);
+          break;
+        }
+        case "topology_updated": {
+          setTopology(event.data);
           break;
         }
         default:
@@ -547,7 +576,10 @@ export function DashboardShell({
       try {
         const updated = await setSource(source);
         if (!mountedRef.current) return;
+        activeSourceRef.current = updated.source;
         setSourceState(updated);
+        setLatestTelemetry(null);
+        setTelemetryHistory([]);
         setActionFeedback(
           `Active telemetry source switched to ${updated.source} (${updated.active_node}).`
         );
@@ -612,6 +644,64 @@ export function DashboardShell({
         });
     },
     [judgeMode]
+  );
+
+  const handleAddCircuit = React.useCallback(
+    async (input: CircuitCreateInput) => {
+      if (judgeMode) return;
+      setOperatorBusy(true);
+      setActionError(null);
+      setActionFeedback(null);
+      try {
+        const updated = await addTopologyCircuit(input);
+        if (!mountedRef.current) return;
+        setTopology(updated);
+        setActionFeedback(
+          `Added circuit "${input.name}" (${input.id}) to ${input.bus_branch}.`
+        );
+        void fetchSnapshot(
+          unmountControllerRef.current?.signal ?? undefined,
+          false
+        );
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const msg = extractErrorMessage(err);
+        setActionError(msg);
+        throw new Error(msg);
+      } finally {
+        if (mountedRef.current) {
+          setOperatorBusy(false);
+        }
+      }
+    },
+    [judgeMode, fetchSnapshot]
+  );
+
+  const handleRemoveCircuit = React.useCallback(
+    async (loadId: string) => {
+      if (judgeMode) return;
+      setOperatorBusy(true);
+      setActionError(null);
+      setActionFeedback(null);
+      try {
+        const updated = await deleteTopologyCircuit(loadId);
+        if (!mountedRef.current) return;
+        setTopology(updated);
+        setActionFeedback(`Removed circuit "${loadId}" from topology.`);
+        void fetchSnapshot(
+          unmountControllerRef.current?.signal ?? undefined,
+          false
+        );
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setActionError(extractErrorMessage(err));
+      } finally {
+        if (mountedRef.current) {
+          setOperatorBusy(false);
+        }
+      }
+    },
+    [judgeMode, fetchSnapshot]
   );
 
   const apiBaseUrl = getApiBaseUrl();
@@ -853,6 +943,54 @@ export function DashboardShell({
             activeScenario={activeScenario}
             onSourceChange={judgeMode ? undefined : handleSourceChange}
             onTriggerScenario={judgeMode ? undefined : handleTriggerScenario}
+          />
+          {sourceState?.source === "esp32" && latestTelemetry === null && backendReachable === true && (
+            <Alert variant="default" data-testid="esp32-waiting-banner" className="border-amber-500/40 bg-amber-500/5">
+              <Radio className="h-4 w-4 text-amber-500" aria-hidden="true" />
+              <AlertTitle>Live ESP32 Mode Active — Simulator Muted</AlertTitle>
+              <AlertDescription>
+                Listening exclusively for hardware MQTT telemetry on{" "}
+                <span className="font-mono font-semibold">
+                  gridguard/lab1/{sourceState.active_node}/telemetry
+                </span>
+                . Power on and connect your ESP32 node, or switch back to Simulator in the Operator Console.
+              </AlertDescription>
+            </Alert>
+          )}
+        </section>
+
+        <section
+          id="automation-flow"
+          aria-label="Autonomous Control Loop"
+          className="space-y-4"
+        >
+          <AutomationFlow
+            latestTelemetry={latestTelemetry}
+            policy={policy}
+            incidents={incidents}
+            approvals={approvals}
+            auditEntries={auditEntries}
+            latency={latencyMetrics}
+            sourceState={sourceState}
+            streamStatus={streamStatus}
+          />
+        </section>
+
+        <section
+          id="circuit-topology"
+          aria-label="Circuit Topology"
+          className="space-y-4"
+        >
+          <CircuitTopology
+            topology={topology}
+            loads={loads}
+            latestTelemetry={latestTelemetry}
+            policy={policy}
+            sourceState={sourceState}
+            judgeMode={judgeMode}
+            busy={operatorBusy}
+            onAddCircuit={judgeMode ? undefined : handleAddCircuit}
+            onRemoveCircuit={judgeMode ? undefined : handleRemoveCircuit}
           />
         </section>
 

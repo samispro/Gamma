@@ -18,6 +18,7 @@ const NAMED_SSE_EVENTS = [
   "audit",
   "latency",
   "source_changed",
+  "topology_updated",
   "anomaly",
   "connected",
   "heartbeat",

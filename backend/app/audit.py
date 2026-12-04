@@ -40,6 +40,7 @@ CANONICAL_AUDIT_EVENT_TYPES = (
     "incident_created",
     "incident_resolved",
     "simulator_scenario_triggered",
+    "topology_updated",
 )
 
 
