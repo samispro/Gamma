@@ -14,6 +14,16 @@ ESP32 sensor nodes monitor per-load power, vibration, and temperature over MQTT.
 
 ## Quick Start
 
+### Start Everything Together (Windows)
+```powershell
+.\start-gridguard.ps1
+```
+Or from Command Prompt:
+```cmd
+start-gridguard
+```
+This launches the MQTT broker (Mosquitto), FastAPI backend (`http://localhost:8000`), sensor simulator, and Next.js dashboard (`http://localhost:3000` & `http://localhost:3000/judge`) together and stops all services cleanly on `Ctrl+C`. Use `-NoSimulator` when running with live ESP32 hardware only, or `-Prod` to run the built Next.js server (`npm run start`).
+
 ### 1. Backend & MQTT Broker
 ```bash
 cd backend
