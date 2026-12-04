@@ -126,7 +126,6 @@ export function ApprovalQueue({
       return;
     }
 
-    setNowMs(Date.now());
     const timer = setInterval(() => {
       setNowMs(Date.now());
     }, 1000);

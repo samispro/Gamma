@@ -1,4 +1,12 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import JudgePage from "@/app/judge/page";
 import HomePage from "@/app/page";
@@ -305,15 +313,17 @@ function installHealthyBackendFetchMock() {
     if (url.includes("/api/incidents"))
       return makeJsonResponse({ items: SAMPLE_INCIDENTS });
     if (url.includes("/api/approvals/apr-1/approve") && method === "POST") {
+      approvals[0] = { ...approvals[0], status: "approved" };
       return makeJsonResponse({
-        approval: { ...approvals[0], status: "approved" },
+        approval: approvals[0],
         command_dispatched: true,
         cmd_id: "cmd-approve-1",
       });
     }
     if (url.includes("/api/approvals/apr-1/deny") && method === "POST") {
+      approvals[0] = { ...approvals[0], status: "denied" };
       return makeJsonResponse({
-        approval: { ...approvals[0], status: "denied" },
+        approval: approvals[0],
       });
     }
     if (url.includes("/api/approvals"))
@@ -352,14 +362,33 @@ function installHealthyBackendFetchMock() {
 }
 
 function assertStrictlyNoControls(container: HTMLElement) {
-  expect(screen.queryAllByRole("button")).toHaveLength(0);
-  expect(screen.queryAllByRole("combobox")).toHaveLength(0);
-  expect(screen.queryAllByRole("switch")).toHaveLength(0);
-  expect(container.querySelectorAll("button")).toHaveLength(0);
-  expect(container.querySelectorAll("input")).toHaveLength(0);
-  expect(container.querySelectorAll("select")).toHaveLength(0);
-  expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
-  expect(container.querySelectorAll('[role="combobox"]')).toHaveLength(0);
+  expect(
+    container.querySelectorAll(
+      'button, input, select, textarea, [role="button"], [role="combobox"], [role="switch"], [role="textbox"], [role="checkbox"], [role="radio"], [role="slider"], [role="spinbutton"], [contenteditable="true"]'
+    )
+  ).toHaveLength(0);
+
+  const controlRoles = ["button", "combobox", "switch"] as const;
+  const headerEl = container.querySelector("header");
+  if (headerEl) {
+    for (const role of controlRoles) {
+      expect(within(headerEl).queryAllByRole(role)).toHaveLength(0);
+    }
+  }
+
+  const cardTestIds = [
+    "operator-console-card",
+    "approval-queue-card",
+    "incident-feed-card",
+    "audit-log-card",
+    "policy-view-card",
+  ];
+  for (const testId of cardTestIds) {
+    const section = screen.getByTestId(testId);
+    for (const role of controlRoles) {
+      expect(within(section).queryAllByRole(role)).toHaveLength(0);
+    }
+  }
 
   expect(screen.queryByTestId("approve-btn-apr-1")).not.toBeInTheDocument();
   expect(screen.queryByTestId("deny-btn-apr-1")).not.toBeInTheDocument();
@@ -376,7 +405,10 @@ function assertStrictlyNoControls(container: HTMLElement) {
 }
 
 describe("DashboardShell, Routes & Strict Read-Only Judge Mode", () => {
+  const originalPollInterval = process.env.NEXT_PUBLIC_POLL_INTERVAL_MS;
+
   beforeEach(() => {
+    process.env.NEXT_PUBLIC_POLL_INTERVAL_MS = "600000";
     MockWebSocket.instances = [];
     MockEventSource.instances = [];
     vi.stubGlobal("WebSocket", MockWebSocket as unknown as typeof WebSocket);
@@ -384,9 +416,15 @@ describe("DashboardShell, Routes & Strict Read-Only Judge Mode", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    if (originalPollInterval === undefined) {
+      delete process.env.NEXT_PUBLIC_POLL_INTERVAL_MS;
+    } else {
+      process.env.NEXT_PUBLIC_POLL_INTERVAL_MS = originalPollInterval;
+    }
   });
 
   it("omits ALL control buttons from DOM on ?mode=judge (HomePage) while rendering all read-only telemetry panels", async () => {
@@ -525,6 +563,9 @@ describe("DashboardShell, Routes & Strict Read-Only Judge Mode", () => {
           body: JSON.stringify({ source: "esp32" }),
         })
       );
+      expect(screen.getByTestId("operator-action-feedback")).toHaveTextContent(
+        /switched to esp32/i
+      );
     });
 
     // Scenario runner triggers POST /api/simulator/scenario
@@ -540,6 +581,9 @@ describe("DashboardShell, Routes & Strict Read-Only Judge Mode", () => {
           body: JSON.stringify({ scenario: "overheating" }),
         })
       );
+      expect(screen.getByTestId("operator-action-feedback")).toHaveTextContent(
+        /scenario "overheating" started/i
+      );
     });
 
     // Approval queue Approve button triggers POST /api/approvals/apr-1/approve
@@ -549,6 +593,10 @@ describe("DashboardShell, Routes & Strict Read-Only Judge Mode", () => {
         "http://localhost:8000/api/approvals/apr-1/approve",
         expect.objectContaining({ method: "POST" })
       );
+      expect(screen.getByTestId("operator-action-feedback")).toHaveTextContent(
+        /Approved action shed_load/i
+      );
+      expect(screen.queryByTestId("approve-btn-apr-1")).not.toBeInTheDocument();
     });
   });
 
@@ -740,13 +788,17 @@ describe("DashboardShell, Routes & Strict Read-Only Judge Mode", () => {
       })
     );
 
-    render(<DashboardShell initialJudgeMode={false} />);
+    const { unmount } = render(<DashboardShell initialJudgeMode={false} />);
 
     // Flush initial fetch rejection
     await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+      for (let i = 0; i < 8; i++) {
+        await Promise.resolve();
+      }
     });
+    expect(
+      screen.getByTestId("backend-disconnected-banner")
+    ).toBeInTheDocument();
 
     expect(MockWebSocket.instances).toHaveLength(1);
     act(() => {
@@ -782,6 +834,7 @@ describe("DashboardShell, Routes & Strict Read-Only Judge Mode", () => {
       "Live (SSE Fallback) (sse)"
     );
 
+    unmount();
     vi.useRealTimers();
   });
 });

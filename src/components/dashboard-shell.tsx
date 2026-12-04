@@ -201,6 +201,22 @@ export function DashboardShell({
     policyRef.current = policy;
   }, [policy]);
 
+  const mountedRef = React.useRef<boolean>(true);
+  const unmountControllerRef = React.useRef<AbortController | null>(null);
+  const activeSnapshotControllerRef = React.useRef<AbortController | null>(null);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    const controller = new AbortController();
+    unmountControllerRef.current = controller;
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+      unmountControllerRef.current = null;
+      activeSnapshotControllerRef.current?.abort();
+      activeSnapshotControllerRef.current = null;
+    };
+  }, []);
+
   const [pendingApprovalId, setPendingApprovalId] = React.useState<
     string | null
   >(null);
@@ -214,126 +230,152 @@ export function DashboardShell({
 
   const fetchSnapshot = React.useCallback(
     async (signal?: AbortSignal, showSpinner = false) => {
-      if (showSpinner) {
+      if (!mountedRef.current || signal?.aborted) {
+        return;
+      }
+
+      const snapshotController = new AbortController();
+      activeSnapshotControllerRef.current?.abort();
+      activeSnapshotControllerRef.current = snapshotController;
+
+      const onExternalAbort = () => {
+        snapshotController.abort();
+      };
+      if (signal) {
+        if (signal.aborted) {
+          snapshotController.abort();
+        } else {
+          signal.addEventListener("abort", onExternalAbort, { once: true });
+        }
+      }
+
+      if (showSpinner && mountedRef.current) {
         setIsRefreshing(true);
       }
 
-      const activeAuditParams = judgeMode
-        ? { limit: 50 }
-        : { ...auditFiltersRef.current, limit: 50 };
+      try {
+        const activeAuditParams = judgeMode
+          ? { limit: 50 }
+          : { ...auditFiltersRef.current, limit: 50 };
 
-      const results = await Promise.allSettled([
-        getHealth(signal),
-        getLatestTelemetry(signal),
-        getTelemetryHistory({ limit: 60 }, signal),
-        getLoads(signal),
-        getIncidents({ limit: 25 }, signal),
-        getApprovals(undefined, signal),
-        getAuditLog(activeAuditParams, signal),
-        getLatencyMetrics(signal),
-        getPolicy(signal),
-        getSource(signal),
-      ]);
+        const results = await Promise.allSettled([
+          getHealth(snapshotController.signal),
+          getLatestTelemetry(snapshotController.signal),
+          getTelemetryHistory({ limit: 60 }, snapshotController.signal),
+          getLoads(snapshotController.signal),
+          getIncidents({ limit: 25 }, snapshotController.signal),
+          getApprovals(undefined, snapshotController.signal),
+          getAuditLog(activeAuditParams, snapshotController.signal),
+          getLatencyMetrics(snapshotController.signal),
+          getPolicy(snapshotController.signal),
+          getSource(snapshotController.signal),
+        ]);
 
-      if (signal?.aborted) {
-        return;
-      }
+        if (!mountedRef.current || snapshotController.signal.aborted) {
+          return;
+        }
 
-      const [
-        healthRes,
-        latestRes,
-        historyRes,
-        loadsRes,
-        incidentsRes,
-        approvalsRes,
-        auditRes,
-        latencyRes,
-        policyRes,
-        sourceRes,
-      ] = results;
+        const [
+          healthRes,
+          latestRes,
+          historyRes,
+          loadsRes,
+          incidentsRes,
+          approvalsRes,
+          auditRes,
+          latencyRes,
+          policyRes,
+          sourceRes,
+        ] = results;
 
-      const hasTelemetryPayload =
-        latestRes.status === "fulfilled" && latestRes.value !== null;
-      const nonLatestResults = [
-        healthRes,
-        historyRes,
-        loadsRes,
-        incidentsRes,
-        approvalsRes,
-        auditRes,
-        latencyRes,
-        policyRes,
-        sourceRes,
-      ];
-      const nonLatestFulfilledCount = nonLatestResults.filter(
-        (r) => r.status === "fulfilled"
-      ).length;
-      const isReachable =
-        healthRes.status === "fulfilled" ||
-        hasTelemetryPayload ||
-        nonLatestFulfilledCount > 0;
+        const hasTelemetryPayload =
+          latestRes.status === "fulfilled" && latestRes.value !== null;
+        const nonLatestResults = [
+          healthRes,
+          historyRes,
+          loadsRes,
+          incidentsRes,
+          approvalsRes,
+          auditRes,
+          latencyRes,
+          policyRes,
+          sourceRes,
+        ];
+        const nonLatestFulfilledCount = nonLatestResults.filter(
+          (r) => r.status === "fulfilled"
+        ).length;
+        const isReachable =
+          healthRes.status === "fulfilled" ||
+          hasTelemetryPayload ||
+          nonLatestFulfilledCount > 0;
 
-      const nonAbortErrors = results
-        .filter((r): r is PromiseRejectedResult => r.status === "rejected")
-        .map((r) => r.reason)
-        .filter((reason) => !isAbortError(reason));
+        const nonAbortErrors = results
+          .filter((r): r is PromiseRejectedResult => r.status === "rejected")
+          .map((r) => r.reason)
+          .filter((reason) => !isAbortError(reason));
 
-      if (!isReachable && nonAbortErrors.length > 0) {
-        setBackendReachable(false);
-        setConnectionError(extractErrorMessage(nonAbortErrors[0]));
-        setLatestTelemetry(null);
-        setTelemetryHistory([]);
-        setLoads([]);
-        setHealth(null);
-        setLatencyMetrics(null);
-        setSourceState(null);
+        if (!isReachable && nonAbortErrors.length > 0) {
+          setBackendReachable(false);
+          setConnectionError(extractErrorMessage(nonAbortErrors[0]));
+          setLatestTelemetry(null);
+          setTelemetryHistory([]);
+          setLoads([]);
+          setHealth(null);
+          setLatencyMetrics(null);
+          setSourceState(null);
+          setIsLoading(false);
+          setIsRefreshing(false);
+          return;
+        }
+
+        if (isReachable) {
+          setBackendReachable(true);
+          setConnectionError(null);
+          setLastUpdatedAt(new Date().toISOString());
+        }
+
+        if (healthRes.status === "fulfilled") {
+          setHealth(healthRes.value);
+        }
+        if (policyRes.status === "fulfilled") {
+          setPolicy(policyRes.value);
+        }
+        if (sourceRes.status === "fulfilled") {
+          setSourceState(sourceRes.value);
+        }
+        if (latestRes.status === "fulfilled") {
+          setLatestTelemetry(latestRes.value);
+        }
+        if (historyRes.status === "fulfilled") {
+          const sortedHistory = [...historyRes.value]
+            .sort((a, b) => a.epoch_ms - b.epoch_ms || a.seq - b.seq)
+            .slice(-MAX_HISTORY_POINTS);
+          setTelemetryHistory(sortedHistory);
+        }
+        if (loadsRes.status === "fulfilled") {
+          setLoads(loadsRes.value);
+        }
+        if (incidentsRes.status === "fulfilled") {
+          setIncidents(incidentsRes.value);
+        }
+        if (approvalsRes.status === "fulfilled") {
+          setApprovals(approvalsRes.value);
+        }
+        if (auditRes.status === "fulfilled") {
+          setAuditEntries(auditRes.value);
+        }
+        if (latencyRes.status === "fulfilled") {
+          setLatencyMetrics(latencyRes.value);
+        }
+
         setIsLoading(false);
         setIsRefreshing(false);
-        return;
+      } finally {
+        signal?.removeEventListener("abort", onExternalAbort);
+        if (activeSnapshotControllerRef.current === snapshotController) {
+          activeSnapshotControllerRef.current = null;
+        }
       }
-
-      if (isReachable) {
-        setBackendReachable(true);
-        setConnectionError(null);
-        setLastUpdatedAt(new Date().toISOString());
-      }
-
-      if (healthRes.status === "fulfilled") {
-        setHealth(healthRes.value);
-      }
-      if (policyRes.status === "fulfilled") {
-        setPolicy(policyRes.value);
-      }
-      if (sourceRes.status === "fulfilled") {
-        setSourceState(sourceRes.value);
-      }
-      if (latestRes.status === "fulfilled") {
-        setLatestTelemetry(latestRes.value);
-      }
-      if (historyRes.status === "fulfilled") {
-        const sortedHistory = [...historyRes.value]
-          .sort((a, b) => a.epoch_ms - b.epoch_ms || a.seq - b.seq)
-          .slice(-MAX_HISTORY_POINTS);
-        setTelemetryHistory(sortedHistory);
-      }
-      if (loadsRes.status === "fulfilled") {
-        setLoads(loadsRes.value);
-      }
-      if (incidentsRes.status === "fulfilled") {
-        setIncidents(incidentsRes.value);
-      }
-      if (approvalsRes.status === "fulfilled") {
-        setApprovals(approvalsRes.value);
-      }
-      if (auditRes.status === "fulfilled") {
-        setAuditEntries(auditRes.value);
-      }
-      if (latencyRes.status === "fulfilled") {
-        setLatencyMetrics(latencyRes.value);
-      }
-
-      setIsLoading(false);
-      setIsRefreshing(false);
     },
     [judgeMode]
   );
@@ -363,6 +405,7 @@ export function DashboardShell({
     let prevStreamStatus: StreamConnectionStatus = "disconnected";
 
     const handleStreamEvent = (event: StreamEvent) => {
+      if (!active) return;
       switch (event.type) {
         case "connected":
         case "heartbeat": {
@@ -422,7 +465,10 @@ export function DashboardShell({
         setStreamStatus(status);
         setStreamTransport(transport);
         if (wasLive && (status === "reconnecting" || status === "error")) {
-          void fetchSnapshotRef.current(undefined, false);
+          void fetchSnapshotRef.current(
+            unmountControllerRef.current?.signal ?? undefined,
+            false
+          );
         }
       },
     });
@@ -442,15 +488,22 @@ export function DashboardShell({
       setActionFeedback(null);
       try {
         const res = await approveAction(id);
+        if (!mountedRef.current) return;
         setApprovals((prev) => upsertById(prev, res.approval, 100));
         setActionFeedback(
           res.message ?? `Approved action ${res.approval.action} (${id}).`
         );
-        void fetchSnapshot(undefined, false);
+        void fetchSnapshot(
+          unmountControllerRef.current?.signal ?? undefined,
+          false
+        );
       } catch (err) {
+        if (!mountedRef.current) return;
         setActionError(extractErrorMessage(err));
       } finally {
-        setPendingApprovalId(null);
+        if (mountedRef.current) {
+          setPendingApprovalId(null);
+        }
       }
     },
     [judgeMode, fetchSnapshot]
@@ -464,15 +517,22 @@ export function DashboardShell({
       setActionFeedback(null);
       try {
         const res = await denyAction(id);
+        if (!mountedRef.current) return;
         setApprovals((prev) => upsertById(prev, res.approval, 100));
         setActionFeedback(
           res.message ?? `Denied action ${res.approval.action} (${id}).`
         );
-        void fetchSnapshot(undefined, false);
+        void fetchSnapshot(
+          unmountControllerRef.current?.signal ?? undefined,
+          false
+        );
       } catch (err) {
+        if (!mountedRef.current) return;
         setActionError(extractErrorMessage(err));
       } finally {
-        setPendingApprovalId(null);
+        if (mountedRef.current) {
+          setPendingApprovalId(null);
+        }
       }
     },
     [judgeMode, fetchSnapshot]
@@ -486,15 +546,22 @@ export function DashboardShell({
       setActionFeedback(null);
       try {
         const updated = await setSource(source);
+        if (!mountedRef.current) return;
         setSourceState(updated);
         setActionFeedback(
           `Active telemetry source switched to ${updated.source} (${updated.active_node}).`
         );
-        void fetchSnapshot(undefined, false);
+        void fetchSnapshot(
+          unmountControllerRef.current?.signal ?? undefined,
+          false
+        );
       } catch (err) {
+        if (!mountedRef.current) return;
         setActionError(extractErrorMessage(err));
       } finally {
-        setOperatorBusy(false);
+        if (mountedRef.current) {
+          setOperatorBusy(false);
+        }
       }
     },
     [judgeMode, fetchSnapshot]
@@ -508,16 +575,23 @@ export function DashboardShell({
       setActionFeedback(null);
       try {
         const res = await triggerSimulatorScenario(scenario);
+        if (!mountedRef.current) return;
         setActiveScenario(res.scenario);
         setActionFeedback(
           res.message ??
             `Simulator scenario "${res.scenario}" started on ${res.node}.`
         );
-        void fetchSnapshot(undefined, false);
+        void fetchSnapshot(
+          unmountControllerRef.current?.signal ?? undefined,
+          false
+        );
       } catch (err) {
+        if (!mountedRef.current) return;
         setActionError(extractErrorMessage(err));
       } finally {
-        setOperatorBusy(false);
+        if (mountedRef.current) {
+          setOperatorBusy(false);
+        }
       }
     },
     [judgeMode, fetchSnapshot]
@@ -530,6 +604,7 @@ export function DashboardShell({
       auditFiltersRef.current = next;
       void getAuditLog({ ...next, limit: 50 })
         .then((entries) => {
+          if (!mountedRef.current) return;
           setAuditEntries(entries);
         })
         .catch(() => {
@@ -655,7 +730,12 @@ export function DashboardShell({
                   variant="outline"
                   disabled={isRefreshing}
                   data-testid="refresh-dashboard-btn"
-                  onClick={() => void fetchSnapshot(undefined, true)}
+                  onClick={() =>
+                    void fetchSnapshot(
+                      unmountControllerRef.current?.signal ?? undefined,
+                      true
+                    )
+                  }
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${
