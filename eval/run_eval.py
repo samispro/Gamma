@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_BACKEND_ROOT = str(Path(__file__).resolve().parent.parent)
+if _BACKEND_ROOT not in sys.path:
+    sys.path.insert(0, _BACKEND_ROOT)
 
 from app.action_gate import ActionGate
 from app.ai_agent import AIAgentOrchestrator

@@ -1,6 +1,6 @@
 # GridGuard Evaluation Results
 
-- **Generated At:** `2026-12-04T05:36:53.058851Z`
+- **Generated At:** `2026-12-04T09:00:03.075093Z`
 - **Evaluated Stack:** `SensorSimulator` -> `RollingBaselineAnomalyDetector` -> `AIAgentOrchestrator` (`offline_fallback`) -> `PolicyEngine` -> `ActionGate` -> `CommandDispatcher` -> `RecoveryVerifier`
 - **Comparator:** `ThresholdOnlyBaseline` (static threshold checks only)
 - **Scenarios Evaluated:** `7` (`normal, overload, rotor_imbalance, overheating, sensor_dropout, network_loss, ambiguous_escalation`)
@@ -13,8 +13,8 @@
 | Mean Detection Time (fault scenarios) | 0.00 s | 1.20 s |
 | Diagnosis Accuracy (all 7 scenarios) | 100.0% (7/7) | 71.4% (5/7) |
 | False-Alarm Rate (nominal ticks) | 0.00% (0/98) | 0.00% (0/98) |
-| Mean Peak Demand | 74.13 W | 76.34 W |
-| Overload Peak Demand | 93.00 W | 108.00 W |
+| Mean Peak Demand | 74.90 W | 76.34 W |
+| Overload Peak Demand | 98.40 W | 108.00 W |
 | Recovery Verification Rate (mitigable faults) | 100.0% (3/3) | 0.0% (0/3) |
 
 ## Per-Scenario Comparison
@@ -22,7 +22,7 @@
 | Scenario | Expected | GG Detect Time | Base Detect Time | GG Diagnosis (OK?) | Base Diagnosis (OK?) | GG Peak (W) | Base Peak (W) | GG Verified | Base Verified | GG False Alarms | Base False Alarms |
 |---|---|---:|---:|---|---|---:|---:|---|---|---:|---:|
 | `normal` | `normal` | N/A | N/A | `normal` (PASS) | `normal` (PASS) | 65.52 | 65.52 | N/A | N/A | 0 | 0 |
-| `overload` | `overload` | 0.0s | 1.0s | `overload` (PASS) | `overload` (PASS) | 93.00 | 108.00 | YES | NO | 0 | 0 |
+| `overload` | `overload` | 0.0s | 1.0s | `overload` (PASS) | `overload` (PASS) | 98.40 | 108.00 | YES | NO | 0 | 0 |
 | `rotor_imbalance` | `rotor_imbalance` | 0.0s | 2.0s | `rotor_imbalance` (PASS) | `rotor_imbalance` (PASS) | 69.60 | 70.13 | YES | NO | 0 | 0 |
 | `overheating` | `overheating` | 0.0s | 3.0s | `overheating` (PASS) | `overheating` (PASS) | 65.52 | 65.52 | YES | NO | 0 | 0 |
 | `sensor_dropout` | `sensor_dropout` | 0.0s | N/A | `sensor_dropout` (PASS) | `normal` (FAIL) | 65.52 | 65.52 | N/A | N/A | 0 | 0 |

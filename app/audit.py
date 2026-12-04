@@ -70,7 +70,7 @@ def serialize_audit_log(record: AuditLog) -> dict[str, Any]:
         "epoch_ms": record.epoch_ms,
         "event_type": record.event_type,
         "severity": record.severity,
-        "source": record.source,
+        "source": record.source or "system",
         "node": record.node,
         "actor": record.actor,
         "summary": record.summary,
@@ -101,7 +101,7 @@ def log_audit_event(
     )
     details_json = json.dumps(details or {}, allow_nan=False, separators=(",", ":"))
 
-    resolved_source = _truncate(_unwrap_str(source), 32)
+    resolved_source = _truncate(_unwrap_str(source), 32) or "system"
     resolved_node = _truncate(node, 64)
     resolved_summary = _truncate(summary, 512) or ""
 
