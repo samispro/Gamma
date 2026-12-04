@@ -305,6 +305,30 @@ def test_validate_action_blocks_restore_on_quiet_hours_safety_or_cap() -> None:
     assert near_cap_decision.allowed is False
     assert "POWER_CAP_WOULD_EXCEED" in near_cap_decision.violated_rules
 
+    # Blocked when shed load has sub-watt INA219 noise (relay_on=False, power_w < 1.0) -> uses rated_w
+    telem_subwatt_noise = _make_telemetry(
+        total_power_w=80.0,
+        load_states={"load_3": (0.02, False, "shed")},
+    )
+    # Manually set sub-watt residual power_w (< 1.0W) with relay_on=False
+    for item in telem_subwatt_noise.loads:
+        if item.id == "load_3":
+            item.power_w = 0.25
+    subwatt_decision = engine.validate_action(
+        CommandAction.RESTORE_LOAD, target_load_id="load_3", telemetry=telem_subwatt_noise, now=daytime
+    )
+    assert subwatt_decision.allowed is False
+    assert "POWER_CAP_WOULD_EXCEED" in subwatt_decision.violated_rules
+
+    # Blocked when target_telem is omitted (target_telem is None) -> uses rated_w conservatively
+    telem_omitted = _make_telemetry(total_power_w=80.0)
+    telem_omitted.loads = [item for item in telem_omitted.loads if item.id != "load_3"]
+    omitted_decision = engine.validate_action(
+        CommandAction.RESTORE_LOAD, target_load_id="load_3", telemetry=telem_omitted, now=daytime
+    )
+    assert omitted_decision.allowed is False
+    assert "POWER_CAP_WOULD_EXCEED" in omitted_decision.violated_rules
+
     # Blocked for firmware/detector fault statuses
     for fault_status in ("tripped_over_current", "tripped_over_temp", "sensor_error"):
         telem_fault = _make_telemetry(

@@ -564,3 +564,55 @@ def test_mqtt_readiness_requires_connack_and_suback(tmp_path: Path) -> None:
     assert pipeline.is_connected is False
     assert pipeline.subscribed is False
     assert pipeline.wait_connected(timeout=0.01) is False
+
+
+def test_empty_topic_segments_source_spoof_and_publish_sim_control(tmp_path: Path) -> None:
+    import paho.mqtt.client as mqtt
+
+    pipeline, _, _ = _build_pipeline(tmp_path)
+
+    # Empty topic segments must be rejected
+    for bad_topic in (
+        "gridguard/lab1//telemetry",
+        "gridguard//sim-01/telemetry",
+        "gridguard/lab1/sim-01/",
+        "gridguard/lab1/sim-01",
+    ):
+        res = pipeline.handle_message(bad_topic, json.dumps(_telemetry_dict()))
+        assert res["accepted"] is False
+        assert res["reason"] == "ignored_topic"
+
+    # Source spoof mismatch on known node (sim-01 claiming source="esp32") must be rejected
+    spoof_payload = _telemetry_dict(source="esp32", node="sim-01")
+    spoof_res = pipeline.handle_message(
+        "gridguard/lab1/sim-01/telemetry",
+        json.dumps(spoof_payload),
+    )
+    assert spoof_res["accepted"] is False
+    assert spoof_res["reason"] == "schema_error"
+
+    # publish_sim_control publishes to gridguard/<site>/<node>/sim_control with QoS 1
+    assert pipeline.publish_sim_control("sim-01", {"scenario": "overload"}) is False
+
+    class _FakePubClient:
+        def __init__(self) -> None:
+            self.published: list[tuple[str, str, int]] = []
+
+        def publish(self, topic: str, payload: str, qos: int = 0):
+            self.published.append((topic, payload, qos))
+
+            class _Info:
+                rc = mqtt.MQTT_ERR_SUCCESS
+
+            return _Info()
+
+    fake_client = _FakePubClient()
+    pipeline._client = fake_client  # type: ignore[assignment]
+    pipeline._connected = True
+    ok = pipeline.publish_sim_control("sim-01", {"scenario": "overload", "skip_warmup": True})
+    assert ok is True
+    assert len(fake_client.published) == 1
+    topic, encoded, qos = fake_client.published[0]
+    assert topic == "gridguard/lab1/sim-01/sim_control"
+    assert qos == 1
+    assert json.loads(encoded)["scenario"] == "overload"
