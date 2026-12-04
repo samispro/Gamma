@@ -1,0 +1,98 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "${MQTT_BROKER_PORT:-1883}:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h localhost -p 1883 -t 'gridguard/healthcheck' -m 'ok' || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      HOST: ${HOST:-0.0.0.0}
+      PORT: ${PORT:-8000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/gridguard.db}
+      MQTT_ENABLED: ${MQTT_ENABLED:-true}
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: 1883
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_SITE: ${MQTT_SITE:-lab1}
+      MQTT_SIM_NODE: ${MQTT_SIM_NODE:-sim-01}
+      MQTT_ESP32_NODE: ${MQTT_ESP32_NODE:-esp32-01}
+      DEFAULT_ACTIVE_SOURCE: ${DEFAULT_ACTIVE_SOURCE:-simulator}
+      POLICY_PATH: ${POLICY_PATH:-config/policy.yaml}
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-15.0}
+      LLM_MAX_TOOL_ROUNDS: ${LLM_MAX_TOOL_ROUNDS:-4}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
+      COMMAND_TTL_MS: ${COMMAND_TTL_MS:-10000}
+      COMMAND_ACK_TIMEOUT_S: ${COMMAND_ACK_TIMEOUT_S:-3.0}
+      COMMAND_MAX_RETRIES: ${COMMAND_MAX_RETRIES:-2}
+      RECOVERY_WINDOW_S: ${RECOVERY_WINDOW_S:-10.0}
+      INCIDENT_DEDUP_WINDOW_S: ${INCIDENT_DEDUP_WINDOW_S:-30.0}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      ANOMALY_WINDOW_SIZE: ${ANOMALY_WINDOW_SIZE:-30}
+      ANOMALY_MIN_SAMPLES: ${ANOMALY_MIN_SAMPLES:-10}
+      ANOMALY_Z_THRESHOLD: ${ANOMALY_Z_THRESHOLD:-3.0}
+    volumes:
+      - backend_data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  simulator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "simulator.sensor_simulator"]
+    environment:
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: 1883
+      MQTT_SITE: ${MQTT_SITE:-lab1}
+      MQTT_SIM_NODE: ${MQTT_SIM_NODE:-sim-01}
+      SIMULATOR_SCENARIO: ${SIMULATOR_SCENARIO:-normal}
+      SIMULATOR_INTERVAL_S: ${SIMULATOR_INTERVAL_S:-1.0}
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.create_connection(('mosquitto', 1883), 2); s.close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  mosquitto_data:
+  mosquitto_log:
+  backend_data:
