@@ -474,3 +474,186 @@ def test_offline_diagnose_policy_aware_across_all_scenarios(tmp_path: Path) -> N
     )
     assert out_amb.diagnosis == DiagnosisLabel.UNCERTAIN_ESCALATE
     assert out_amb.confidence < 0.75
+
+
+def test_tool_executor_rejects_non_finite_limit_and_constants(tmp_path: Path) -> None:
+    db_file = tmp_path / "tools_nf.db"
+    engine = configure_database(f"sqlite:///{db_file}")
+    init_db(engine)
+    policy_engine = PolicyEngine(POLICY_PATH)
+    detector = RollingBaselineAnomalyDetector()
+    telem = _make_telemetry(total_power_w=108.0)
+    anomaly = _make_anomaly(diagnosis=DiagnosisLabel.OVERLOAD, confidence=0.9)
+
+    executor = AgentToolExecutor(
+        policy_engine=policy_engine,
+        anomaly_detector=detector,
+        engine=engine,
+        latest_telemetry=telem,
+        latest_anomaly=anomaly,
+    )
+
+    for bad_args in (
+        '{"node": "sim-01", "limit": 1e309}',
+        '{"node": "sim-01", "limit": Infinity}',
+        '{"node": "sim-01", "limit": -Infinity}',
+        '{"node": "sim-01", "limit": NaN}',
+        '{"node": "sim-01", "limit": "inf"}',
+        '{"node": "sim-01", "limit": true}',
+        '{"node": "sim-01", "limit": "not_a_number"}',
+        {"node": "sim-01", "limit": float("inf")},
+    ):
+        res = json.loads(executor.execute_tool("get_recent_telemetry", bad_args))
+        assert "error" in res
+
+    # Also verify orchestrator tool-calling loop handles 1e309 cleanly without crashing
+    calls = 0
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_inf",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_recent_telemetry",
+                                            "arguments": '{"node": "sim-01", "limit": 1e309}',
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(
+                                {
+                                    "diagnosis": "overload",
+                                    "confidence": 0.91,
+                                    "evidence_timestamps": ["2026-12-03T12:00:00Z"],
+                                    "recommended_action": "shed_load",
+                                    "target_load_id": "load_4",
+                                    "reasoning": "Recovered cleanly after tool error.",
+                                }
+                            ),
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(
+        database_url=f"sqlite:///{db_file}",
+        llm_provider="groq",
+        llm_api_key="test-key",
+        policy_path=str(POLICY_PATH),
+    )
+    orch = AIAgentOrchestrator(
+        settings,
+        policy_engine,
+        detector,
+        engine=engine,
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
+    )
+    out = orch.investigate(anomaly, telem, source="simulator", node="sim-01")
+    assert out.diagnosis == DiagnosisLabel.OVERLOAD
+    assert out.recommended_action == "shed_load"
+    engine.dispose()
+
+
+def test_llm_guardrail_escalates_normal_low_confidence_and_clears_contradictory_action() -> None:
+    policy_engine = PolicyEngine(POLICY_PATH)
+    detector = RollingBaselineAnomalyDetector()
+    telem = _make_telemetry(total_power_w=105.0)
+    anomaly = _make_anomaly(diagnosis=DiagnosisLabel.OVERLOAD, confidence=0.88)
+
+    # Case 1: diagnosis="normal", confidence=0.2, recommended_action="emergency_cutoff" -> must escalate
+    def _low_conf_normal(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(
+                                {
+                                    "diagnosis": "normal",
+                                    "confidence": 0.2,
+                                    "evidence_timestamps": ["2026-12-03T12:00:00Z"],
+                                    "recommended_action": "emergency_cutoff",
+                                    "target_load_id": None,
+                                    "reasoning": "Contradictory low-confidence response",
+                                }
+                            ),
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(llm_provider="groq", llm_api_key="k", policy_path=str(POLICY_PATH))
+    orch1 = AIAgentOrchestrator(
+        settings,
+        policy_engine,
+        detector,
+        http_client=httpx.Client(transport=httpx.MockTransport(_low_conf_normal)),
+    )
+    out1 = orch1.investigate(anomaly, telem, source="simulator", node="sim-01")
+    assert out1.diagnosis == DiagnosisLabel.UNCERTAIN_ESCALATE
+    assert out1.confidence < 0.75
+    assert out1.recommended_action == "none"
+    assert out1.target_load_id is None
+
+    # Case 2: diagnosis="normal", confidence=0.92, recommended_action="shed_load" -> forces action="none"
+    def _high_conf_normal_with_action(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(
+                                {
+                                    "diagnosis": "normal",
+                                    "confidence": 0.92,
+                                    "evidence_timestamps": ["2026-12-03T12:00:00Z"],
+                                    "recommended_action": "shed_load",
+                                    "target_load_id": "load_4",
+                                    "reasoning": "Everything looks normal but shed anyway",
+                                }
+                            ),
+                        }
+                    }
+                ]
+            },
+        )
+
+    orch2 = AIAgentOrchestrator(
+        settings,
+        policy_engine,
+        detector,
+        http_client=httpx.Client(transport=httpx.MockTransport(_high_conf_normal_with_action)),
+    )
+    out2 = orch2.investigate(anomaly, telem, source="simulator", node="sim-01")
+    assert out2.diagnosis == DiagnosisLabel.NORMAL
+    assert out2.recommended_action == "none"
+    assert out2.target_load_id is None

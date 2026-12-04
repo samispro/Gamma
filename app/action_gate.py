@@ -11,7 +11,7 @@ from sqlmodel import select
 
 from app.audit import record_audit_safe
 from app.database import session_scope
-from app.models import ApprovalRequest, LoadState, utcnow
+from app.models import ApprovalRequest, CommandLog, LoadState, utcnow
 from app.policy_engine import PolicyEngine
 from app.schemas import (
     ApprovalDecisionResponse,
@@ -263,66 +263,107 @@ class ActionGate:
         now_dt = utcnow()
 
         if risk == RiskLevel.LOW:
-            with session_scope(self._engine) as session:
-                req = ApprovalRequest(
-                    incident_id=incident_id,
+            with self._lock:
+                with session_scope(self._engine) as session:
+                    in_flight_stmt = (
+                        select(CommandLog)
+                        .where(
+                            CommandLog.source == source,
+                            CommandLog.node == node,
+                            CommandLog.action == cmd_action.value,
+                            CommandLog.delivery_status == "sent",
+                        )
+                        .order_by(CommandLog.id.desc())
+                    )
+                    in_flight_rows = list(session.exec(in_flight_stmt).all())
+                    existing_cmd = next(
+                        (
+                            item
+                            for item in in_flight_rows
+                            if item.target_load_id == target_load_id
+                            and (item.expires_at_ms is None or item.expires_at_ms > now_ms)
+                        ),
+                        None,
+                    )
+                    if existing_cmd is not None:
+                        existing_approval_dict: dict[str, Any] | None = None
+                        if existing_cmd.approval_id is not None:
+                            existing_app = session.get(
+                                ApprovalRequest, existing_cmd.approval_id
+                            )
+                            if existing_app is not None:
+                                existing_approval_dict = self.serialize_approval(
+                                    existing_app, now_epoch_ms=now_ms
+                                ).model_dump(mode="json")
+                        return {
+                            "allowed": True,
+                            "status": "deduplicated_in_flight",
+                            "deduplicated": True,
+                            "risk_level": risk.value,
+                            "approval": existing_approval_dict,
+                            "command_dispatched": False,
+                            "cmd_id": existing_cmd.cmd_id,
+                        }
+
+                    req = ApprovalRequest(
+                        incident_id=incident_id,
+                        source=source,
+                        node=node,
+                        action=cmd_action.value,
+                        target_load_id=target_load_id,
+                        risk_level=risk.value,
+                        status="auto_approved",
+                        reason=reason,
+                        diagnosis=diag_str,
+                        confidence=float(confidence),
+                        safe_default_action=approval_cfg.safe_default_action,
+                        timeout_seconds=approval_cfg.timeout_seconds,
+                        expires_at_epoch_ms=now_ms,
+                        decided_by="action_gate",
+                        decision_note="Low-risk action auto-approved after deterministic policy validation",
+                        policy_validated=True,
+                        policy_note=decision.reason[:255],
+                        created_at=now_dt,
+                        decided_at=now_dt,
+                    )
+                    session.add(req)
+                    session.commit()
+                    session.refresh(req)
+                    out_model = self.serialize_approval(req, now_epoch_ms=now_ms)
+                    approval_id = req.id
+
+                record_audit_safe(
+                    event_type="approval_auto_approved",
+                    severity="info",
                     source=source,
                     node=node,
-                    action=cmd_action.value,
-                    target_load_id=target_load_id,
-                    risk_level=risk.value,
-                    status="auto_approved",
-                    reason=reason,
-                    diagnosis=diag_str,
-                    confidence=float(confidence),
-                    safe_default_action=approval_cfg.safe_default_action,
-                    timeout_seconds=approval_cfg.timeout_seconds,
-                    expires_at_epoch_ms=now_ms,
-                    decided_by="action_gate",
-                    decision_note="Low-risk action auto-approved after deterministic policy validation",
-                    policy_validated=True,
-                    policy_note=decision.reason[:255],
-                    created_at=now_dt,
-                    decided_at=now_dt,
+                    actor="action_gate",
+                    summary=(
+                        f"Auto-approved low-risk {cmd_action.value} "
+                        f"({target_load_id or 'all'})"
+                    ),
+                    details={
+                        "approval_id": approval_id,
+                        "incident_id": incident_id,
+                        "risk_level": risk.value,
+                        "diagnosis": diag_str,
+                        "confidence": float(confidence),
+                    },
+                    stream_manager=self.stream_manager,
+                    engine=self._engine,
                 )
-                session.add(req)
-                session.commit()
-                session.refresh(req)
-                out_model = self.serialize_approval(req, now_epoch_ms=now_ms)
-                approval_id = req.id
 
-            record_audit_safe(
-                event_type="approval_auto_approved",
-                severity="info",
-                source=source,
-                node=node,
-                actor="action_gate",
-                summary=(
-                    f"Auto-approved low-risk {cmd_action.value} "
-                    f"({target_load_id or 'all'})"
-                ),
-                details={
-                    "approval_id": approval_id,
-                    "incident_id": incident_id,
-                    "risk_level": risk.value,
-                    "diagnosis": diag_str,
-                    "confidence": float(confidence),
-                },
-                stream_manager=self.stream_manager,
-                engine=self._engine,
-            )
-
-            cmd_log = self.command_dispatcher.dispatch(
-                node=node,
-                source=source,
-                action=cmd_action,
-                target_load_id=target_load_id,
-                reason=reason,
-                incident_id=incident_id,
-                approval_id=approval_id,
-                telemetry=telemetry,
-            )
-            self._register_recovery_expectation(cmd_log, telemetry)
+                cmd_log = self.command_dispatcher.dispatch(
+                    node=node,
+                    source=source,
+                    action=cmd_action,
+                    target_load_id=target_load_id,
+                    reason=reason,
+                    incident_id=incident_id,
+                    approval_id=approval_id,
+                    telemetry=telemetry,
+                )
+                self._register_recovery_expectation(cmd_log, telemetry)
 
             out_dict = out_model.model_dump(mode="json")
             self.stream_manager.publish_sync("approval", out_dict)
@@ -551,7 +592,6 @@ class ActionGate:
         actor: str = "operator",
         note: str | None = None,
     ) -> ApprovalDecisionResponse:
-        self._cancel_timer(approval_id)
         now_ms = utc_now_epoch_ms()
         now_dt = utcnow()
 
@@ -566,7 +606,15 @@ class ActionGate:
                     raise ApprovalConflictError(
                         f"Approval request {approval_id} is already '{req.status}'"
                     )
+                if (
+                    req.expires_at_epoch_ms is not None
+                    and req.expires_at_epoch_ms <= now_ms
+                ):
+                    raise ApprovalConflictError(
+                        f"Approval request {approval_id} has expired"
+                    )
 
+                self._cancel_timer(approval_id)
                 req.status = "denied"
                 req.decided_by = actor[:64]
                 req.decision_note = note[:255] if note else None

@@ -680,6 +680,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             action_gate.shutdown()
             pipeline.stop()
             stream_manager.set_loop(None)
+            engine.dispose()
 
     app = FastAPI(
         title="GridGuard Autonomous Load Governor API",

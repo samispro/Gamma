@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import uuid
@@ -27,6 +28,8 @@ from app.stream import StreamManager, utc_now_epoch_ms, utc_now_iso
 if TYPE_CHECKING:
     from app.mqtt_client import GridGuardMQTTPipeline
     from app.recovery_verifier import RecoveryVerifier
+
+logger = logging.getLogger(__name__)
 
 
 def _epoch_ms_to_iso(epoch_ms: int | None) -> str | None:
@@ -187,6 +190,7 @@ class CommandDispatcher:
         with self._lock:
             self._pending.pop(ack.cmd_id, None)
 
+        ignored_meta: tuple[str, str, str, str] | None = None
         with session_scope(self._engine) as session:
             cmd_log = session.exec(
                 select(CommandLog).where(CommandLog.cmd_id == ack.cmd_id)
@@ -194,20 +198,58 @@ class CommandDispatcher:
             if cmd_log is None:
                 return None
 
-            if ack.epoch_ms >= cmd_log.sent_epoch_ms:
-                latency_ms = float(ack.epoch_ms - cmd_log.sent_epoch_ms)
+            if cmd_log.delivery_status != "sent":
+                ignored_meta = (
+                    cmd_log.delivery_status,
+                    cmd_log.source,
+                    cmd_log.node,
+                    cmd_log.action,
+                )
             else:
-                latency_ms = float(max(0, utc_now_epoch_ms() - cmd_log.sent_epoch_ms))
+                if ack.epoch_ms >= cmd_log.sent_epoch_ms:
+                    latency_ms = float(ack.epoch_ms - cmd_log.sent_epoch_ms)
+                else:
+                    latency_ms = float(max(0, utc_now_epoch_ms() - cmd_log.sent_epoch_ms))
 
-            cmd_log.ack_epoch_ms = ack.epoch_ms
-            cmd_log.latency_ms = round(latency_ms, 2)
-            cmd_log.ack_status = ack.status.value
-            cmd_log.ack_detail = ack.detail[:255]
-            cmd_log.delivery_status = "acked"
-            session.add(cmd_log)
-            session.commit()
-            session.refresh(cmd_log)
-            session.expunge(cmd_log)
+                cmd_log.ack_epoch_ms = ack.epoch_ms
+                cmd_log.latency_ms = round(latency_ms, 2)
+                cmd_log.ack_status = ack.status.value
+                cmd_log.ack_detail = ack.detail[:255]
+                cmd_log.delivery_status = "acked"
+                session.add(cmd_log)
+                session.commit()
+                session.refresh(cmd_log)
+                session.expunge(cmd_log)
+
+        if ignored_meta is not None:
+            prior_status, cmd_source, cmd_node, cmd_action = ignored_meta
+            logger.warning(
+                "Ignoring late/duplicate ack for cmd %s (delivery_status=%s, ack_status=%s)",
+                ack.cmd_id,
+                prior_status,
+                ack.status.value,
+            )
+            record_audit_safe(
+                event_type="cmd_ack_received",
+                severity="warning",
+                source=cmd_source,
+                node=cmd_node,
+                actor="command_dispatcher",
+                summary=(
+                    f"Ignored late/duplicate ack ({ack.status.value}) for {cmd_action} "
+                    f"({ack.cmd_id}); delivery_status={prior_status}"
+                ),
+                details={
+                    "cmd_id": ack.cmd_id,
+                    "ignored": True,
+                    "delivery_status": prior_status,
+                    "ack_status": ack.status.value,
+                    "ack_epoch_ms": ack.epoch_ms,
+                },
+                stream_manager=self.stream_manager,
+                engine=self._engine,
+            )
+            return None
 
         if self.recovery_verifier is not None:
             self.recovery_verifier.on_ack(cmd_log, ack)

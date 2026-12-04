@@ -5,9 +5,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from app.config import Settings
 from app.main import create_app
+from app.models import ApprovalRequest
 from app.schemas import (
     ApprovalDecisionResponse,
     CommandAction,
@@ -249,3 +251,41 @@ def test_m4_rest_endpoints_ws_and_sse(tmp_path: Path) -> None:
                     break
             joined = "\n".join(collected_lines)
             assert "event: connected" in joined
+
+
+def test_expired_approval_deny_returns_409_and_lifespan_disposes_engine(tmp_path: Path) -> None:
+    db_file = tmp_path / "dispose_and_deny.db"
+    settings = Settings(
+        database_url=f"sqlite:///{db_file}",
+        mqtt_enabled=False,
+        llm_provider="offline",
+        policy_path=str(POLICY_PATH),
+    )
+    app = create_app(settings)
+
+    with TestClient(app) as client:
+        gate = app.state.action_gate
+        queued = gate.evaluate_and_gate(
+            source="simulator",
+            node="sim-01",
+            action=CommandAction.EMERGENCY_CUTOFF,
+            target_load_id=None,
+            reason="API expired deny test",
+            diagnosis=DiagnosisLabel.UNCERTAIN_ESCALATE,
+            confidence=0.60,
+            telemetry=None,
+        )
+        app_id = queued["approval"]["id"]
+        with Session(app.state.engine) as session:
+            req = session.get(ApprovalRequest, app_id)
+            assert req is not None
+            req.expires_at_epoch_ms = utc_now_epoch_ms() - 2000
+            session.add(req)
+            session.commit()
+
+        deny_resp = client.post(f"/api/approvals/{app_id}/deny", json={})
+        assert deny_resp.status_code == 409
+
+    # After TestClient exits, engine.dispose() must have released SQLite WAL handles on Windows
+    db_file.unlink()
+    assert not db_file.exists()

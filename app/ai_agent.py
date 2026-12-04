@@ -154,6 +154,10 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
 ]
 
 
+def _reject_non_finite_json_constant(const: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed: {const}")
+
+
 class AgentToolExecutor:
     """Strictly read-only diagnostic tool executor for the AI agent."""
 
@@ -172,6 +176,8 @@ class AgentToolExecutor:
         self._latest_anomaly = latest_anomaly
 
     def get_recent_telemetry(self, node: str, limit: int = 10) -> list[dict[str, Any]]:
+        if isinstance(limit, bool) or (isinstance(limit, float) and not math.isfinite(limit)):
+            raise ValueError(f"Invalid non-finite or boolean limit: {limit!r}")
         clamped_limit = max(1, min(int(limit), 50))
         records: list[dict[str, Any]] = []
 
@@ -356,9 +362,9 @@ class AgentToolExecutor:
             raw = arguments.strip()
             if raw:
                 try:
-                    loaded = json.loads(raw)
+                    loaded = json.loads(raw, parse_constant=_reject_non_finite_json_constant)
                     parsed_args = loaded if isinstance(loaded, dict) else {}
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, ValueError):
                     return json.dumps({"error": f"Invalid JSON arguments for tool {name}"})
             else:
                 parsed_args = {}
@@ -372,10 +378,29 @@ class AgentToolExecutor:
             if not node:
                 return json.dumps({"error": "Missing required argument 'node'"})
             limit_raw = parsed_args.get("limit", 10)
-            try:
-                limit = int(limit_raw)
-            except (TypeError, ValueError):
+            if limit_raw is None:
                 limit = 10
+            elif isinstance(limit_raw, bool):
+                return json.dumps(
+                    {"error": f"Invalid boolean 'limit' argument for tool {name}"}
+                )
+            elif isinstance(limit_raw, float) and not math.isfinite(limit_raw):
+                return json.dumps(
+                    {"error": f"Non-finite 'limit' argument for tool {name}"}
+                )
+            else:
+                try:
+                    if isinstance(limit_raw, str):
+                        limit_float = float(limit_raw)
+                        if not math.isfinite(limit_float):
+                            return json.dumps(
+                                {"error": f"Non-finite 'limit' argument for tool {name}"}
+                            )
+                    limit = int(limit_raw)
+                except (TypeError, ValueError, OverflowError):
+                    return json.dumps(
+                        {"error": f"Invalid 'limit' argument for tool {name}: {limit_raw!r}"}
+                    )
             return json.dumps(self.get_recent_telemetry(node=node, limit=limit))
 
         if name == "get_rolling_stats":
@@ -476,7 +501,7 @@ class AIAgentOrchestrator:
                 source=source,
                 node=node,
             )
-        except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+        except (httpx.HTTPError, ValueError, RuntimeError, OverflowError, TypeError) as exc:
             logger.warning(
                 "LLM provider %s unavailable or failed (%s); falling back to offline_fallback",
                 provider,
@@ -602,11 +627,20 @@ class AIAgentOrchestrator:
                 tool_calls = message.get("tool_calls") or []
                 if tool_calls:
                     for tc in tool_calls:
+                        if not isinstance(tc, dict):
+                            continue
                         call_id = str(tc.get("id", ""))
                         func = tc.get("function") or {}
+                        if not isinstance(func, dict):
+                            func = {}
                         tool_name = str(func.get("name", ""))
                         raw_args = func.get("arguments", "{}")
-                        tool_output = tool_executor.execute_tool(tool_name, raw_args)
+                        try:
+                            tool_output = tool_executor.execute_tool(tool_name, raw_args)
+                        except (ValueError, TypeError, OverflowError) as exc:
+                            tool_output = json.dumps(
+                                {"error": f"Tool execution error for {tool_name}: {exc}"}
+                            )
                         messages.append(
                             {
                                 "role": "tool",
@@ -721,9 +755,9 @@ class AIAgentOrchestrator:
         if not reasoning:
             reasoning = anomaly.summary or f"LLM diagnosis {diagnosis.value}"
 
-        # Guardrail: low-confidence (< 0.75) or ambiguous non-normal outcomes must escalate
-        if (diagnosis != DiagnosisLabel.NORMAL and confidence < 0.75) or (
-            anomaly.is_ambiguous and diagnosis != DiagnosisLabel.UNCERTAIN_ESCALATE and confidence < 0.75
+        # Guardrail: low-confidence (< 0.75) non-normal or action-proposing outcomes must escalate
+        if confidence < 0.75 and (
+            diagnosis != DiagnosisLabel.NORMAL or recommended_action != "none"
         ):
             return AgentDiagnosisOutput(
                 diagnosis=DiagnosisLabel.UNCERTAIN_ESCALATE,
@@ -732,8 +766,8 @@ class AIAgentOrchestrator:
                 recommended_action="none",
                 target_load_id=None,
                 reasoning=(
-                    f"Guardrail escalated low-confidence/ambiguous diagnosis "
-                    f"({diagnosis.value}, confidence={confidence:.2f}): {reasoning}"
+                    f"Guardrail escalated low-confidence/contradictory diagnosis "
+                    f"({diagnosis.value}, action={recommended_action}, confidence={confidence:.2f}): {reasoning}"
                 ),
                 mode=mode,
             )
@@ -751,6 +785,15 @@ class AIAgentOrchestrator:
                 ),
                 mode=mode,
             )
+
+        if diagnosis == DiagnosisLabel.NORMAL:
+            if recommended_action != "none":
+                reasoning = (
+                    f"Guardrail cleared contradictory action '{recommended_action}' "
+                    f"for normal diagnosis: {reasoning}"
+                )
+            recommended_action = "none"
+            target_load_id = None
 
         return AgentDiagnosisOutput(
             diagnosis=diagnosis,

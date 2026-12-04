@@ -1,6 +1,6 @@
 # GridGuard Evaluation Results
 
-- **Generated At:** `2026-12-04T04:28:44.395504Z`
+- **Generated At:** `2026-12-04T05:36:53.058851Z`
 - **Evaluated Stack:** `SensorSimulator` -> `RollingBaselineAnomalyDetector` -> `AIAgentOrchestrator` (`offline_fallback`) -> `PolicyEngine` -> `ActionGate` -> `CommandDispatcher` -> `RecoveryVerifier`
 - **Comparator:** `ThresholdOnlyBaseline` (static threshold checks only)
 - **Scenarios Evaluated:** `7` (`normal, overload, rotor_imbalance, overheating, sensor_dropout, network_loss, ambiguous_escalation`)

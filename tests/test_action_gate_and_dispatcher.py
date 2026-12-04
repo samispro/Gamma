@@ -18,7 +18,7 @@ from app.command_dispatcher import CommandDispatcher
 from app.config import Settings
 from app.database import configure_database, init_db
 from app.incident_reporter import IncidentReporter
-from app.models import CommandLog
+from app.models import ApprovalRequest, CommandLog
 from app.mqtt_client import GridGuardMQTTPipeline, SourceManager
 from app.policy_engine import PolicyEngine
 from app.recovery_verifier import RecoveryVerifier
@@ -484,5 +484,199 @@ def test_command_dispatcher_ack_latency_retries_and_timeouts(tmp_path: Path) -> 
         assert any(e["type"] == "latency" for e in events)
     finally:
         stream_mgr.unsubscribe(q)
+        gate.shutdown()
+        engine.dispose()
+
+
+def test_deny_expired_approval_raises_conflict_and_preserves_safe_default(tmp_path: Path) -> None:
+    engine, pipeline, gate, _, _, _ = _setup_stack(tmp_path)
+    try:
+        telem = _make_telemetry(total_power_w=95.0)
+        res = gate.evaluate_and_gate(
+            source="simulator",
+            node="sim-01",
+            action=CommandAction.EMERGENCY_CUTOFF,
+            target_load_id=None,
+            reason="Expire then deny test",
+            diagnosis=DiagnosisLabel.UNCERTAIN_ESCALATE,
+            confidence=0.65,
+            telemetry=telem,
+        )
+        approval_id = res["approval"]["id"]
+
+        with Session(engine) as session:
+            req = session.get(ApprovalRequest, approval_id)
+            assert req is not None
+            req.expires_at_epoch_ms = utc_now_epoch_ms() - 5000
+            session.add(req)
+            session.commit()
+
+        with pytest.raises(ApprovalConflictError):
+            gate.deny(approval_id, actor="operator", note="too late")
+
+        with Session(engine) as session:
+            req = session.get(ApprovalRequest, approval_id)
+            assert req is not None
+            assert req.status == "pending"
+
+        expired = gate.check_expired_approvals(telemetry=telem)
+        assert len(expired) == 1
+        assert expired[0]["approval_id"] == approval_id
+        assert expired[0]["command_dispatched"] is True
+        assert len(pipeline.published_commands) == 1
+    finally:
+        gate.shutdown()
+        engine.dispose()
+
+
+def test_low_risk_in_flight_deduplication_prevents_duplicate_dispatch(tmp_path: Path) -> None:
+    engine, pipeline, gate, dispatcher, _, _ = _setup_stack(tmp_path)
+    try:
+        telem = _make_telemetry(total_power_w=112.0)
+        first = gate.evaluate_and_gate(
+            source="simulator",
+            node="sim-01",
+            action=CommandAction.SHED_LOAD,
+            target_load_id="load_4",
+            reason="Overload tick 1",
+            diagnosis=DiagnosisLabel.OVERLOAD,
+            confidence=0.92,
+            telemetry=telem,
+        )
+        assert first["status"] == "auto_approved"
+        assert first["command_dispatched"] is True
+        assert first["cmd_id"] is not None
+
+        # Second call before ack is deduplicated in-flight
+        second = gate.evaluate_and_gate(
+            source="simulator",
+            node="sim-01",
+            action=CommandAction.SHED_LOAD,
+            target_load_id="load_4",
+            reason="Overload tick 2",
+            diagnosis=DiagnosisLabel.OVERLOAD,
+            confidence=0.93,
+            telemetry=telem,
+        )
+        assert second["allowed"] is True
+        assert second["status"] == "deduplicated_in_flight"
+        assert second["deduplicated"] is True
+        assert second["command_dispatched"] is False
+        assert second["cmd_id"] == first["cmd_id"]
+        assert len(pipeline.published_commands) == 1
+
+        # Once acked, a subsequent evaluate_and_gate is no longer blocked as in-flight
+        dispatcher.handle_ack(
+            AckPayload(
+                cmd_id=first["cmd_id"],
+                node="sim-01",
+                ts=utc_now_iso(),
+                epoch_ms=utc_now_epoch_ms() + 10,
+                status=AckStatus.OK,
+                relay_states={"load_4": False},
+                detail="shed",
+            )
+        )
+        third = gate.evaluate_and_gate(
+            source="simulator",
+            node="sim-01",
+            action=CommandAction.SHED_LOAD,
+            target_load_id="load_4",
+            reason="Overload tick 3",
+            diagnosis=DiagnosisLabel.OVERLOAD,
+            confidence=0.94,
+            telemetry=telem,
+        )
+        assert third["status"] == "auto_approved"
+        assert third["command_dispatched"] is True
+        assert third["cmd_id"] != first["cmd_id"]
+        assert len(pipeline.published_commands) == 2
+    finally:
+        gate.shutdown()
+        engine.dispose()
+
+
+def test_command_dispatcher_ignores_late_ack_after_timeout(tmp_path: Path) -> None:
+    engine, pipeline, gate, dispatcher, verifier, _ = _setup_stack(
+        tmp_path, ack_timeout_s=0.5, max_retries=1
+    )
+    try:
+        cmd = dispatcher.dispatch(
+            node="sim-01",
+            source="simulator",
+            action=CommandAction.SHED_LOAD,
+            target_load_id="load_4",
+            reason="timeout then late ack",
+        )
+        base_ms = cmd.sent_epoch_ms
+
+        ev1 = dispatcher.check_retries_and_timeouts(now_epoch_ms=base_ms + 600)
+        assert ev1[0]["status"] == "retried"
+        ev2 = dispatcher.check_retries_and_timeouts(now_epoch_ms=base_ms + 1300)
+        assert ev2[0]["status"] == "timeout"
+
+        # Late ack arrives after timeout
+        late_res = dispatcher.handle_ack(
+            AckPayload(
+                cmd_id=cmd.cmd_id,
+                node="sim-01",
+                ts=utc_now_iso(),
+                epoch_ms=base_ms + 4000,
+                status=AckStatus.OK,
+                relay_states={"load_4": False},
+                detail="very late ack",
+            )
+        )
+        assert late_res is None
+
+        # Duplicate ack on an already-acked command is also ignored
+        cmd_ok = dispatcher.dispatch(
+            node="sim-01",
+            source="simulator",
+            action=CommandAction.PING,
+            reason="ping",
+        )
+        first_ack = dispatcher.handle_ack(
+            AckPayload(
+                cmd_id=cmd_ok.cmd_id,
+                node="sim-01",
+                ts=utc_now_iso(),
+                epoch_ms=cmd_ok.sent_epoch_ms + 15,
+                status=AckStatus.OK,
+                relay_states={},
+                detail="ok",
+            )
+        )
+        assert first_ack is not None
+        dup_ack = dispatcher.handle_ack(
+            AckPayload(
+                cmd_id=cmd_ok.cmd_id,
+                node="sim-01",
+                ts=utc_now_iso(),
+                epoch_ms=cmd_ok.sent_epoch_ms + 500,
+                status=AckStatus.OK,
+                relay_states={},
+                detail="duplicate",
+            )
+        )
+        assert dup_ack is None
+
+        with Session(engine) as session:
+            row = session.exec(select(CommandLog).where(CommandLog.cmd_id == cmd.cmd_id)).first()
+            assert row is not None
+            assert row.delivery_status == "timeout"
+            assert row.ack_status == "timeout"
+            assert row.latency_ms is None
+            assert row.verified is False
+
+            row_ok = session.exec(
+                select(CommandLog).where(CommandLog.cmd_id == cmd_ok.cmd_id)
+            ).first()
+            assert row_ok is not None
+            assert row_ok.latency_ms == pytest.approx(15.0)
+
+        assert cmd.cmd_id not in verifier._pending
+        assert len(pipeline.published_commands) == 3
+    finally:
         gate.shutdown()
         engine.dispose()
