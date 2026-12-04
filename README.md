@@ -1,4 +1,6 @@
-# GridGuard — Backend, Policy Engine, AI Agent & Evaluation
+# GridGuard
+
+Sensor data from an ESP32 flows into an LLM agent that decides and acts, for example by reading a classroom or lab environment and triggering alerts, logs and device control.
 
 Python 3.11 backend, MQTT pipeline, safety policy engine, AI diagnostics, simulator, and evaluation suite for **GridGuard**.
 
