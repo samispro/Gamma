@@ -1,8 +1,44 @@
-# GridGuard — Hardware Integration & ESP32 Firmware
+# GridGuard
 
-ESP32 PlatformIO firmware and bench hardware documentation for **GridGuard**, an autonomous electrical load governor and machine-health monitor.
+GridGuard combines ESP32 sensor firmware with a Python 3.11 backend, MQTT pipeline, safety policy engine, AI diagnostics, simulator, and evaluation suite. Sensor data can inform alerts, logs, and device-control actions, with deterministic policy checks and local firmware safety cutoffs.
 
-## Capabilities
+## Backend Scope
+
+- FastAPI service (`app/`) with REST and WebSocket/SSE live streams
+- MQTT ingestion and command dispatch pipeline (`telemetry`, `ack`, `status`, `cmd`) with source switching between simulator and live ESP32 node
+- SQLite persistence (upgradable to PostgreSQL via SQLModel/SQLAlchemy)
+- Statistical rolling-baseline anomaly detector across multiple fault classes
+- Deterministic YAML policy engine (`config/policy.yaml`) validating all proposed actions
+- Free-provider OpenAI-compatible AI agent orchestrator (`groq`, `gemini`, `openrouter`, `ollama`, and `offline` deterministic/replay fallback) using `httpx` with structured JSON outputs, read-only tool calling, and `"uncertain, escalate"` guardrails
+- Risk-classed action gate with approval queue, safe-default timeout, recovery verifier, incident reporter, and immutable audit log
+- Multi-scenario sensor simulator (`simulator/`) and automated evaluation harness (`eval/results.md`)
+- `pytest` unit, integration, and end-to-end test suite (`tests/`)
+
+## Free-Provider AI Configuration
+
+Configure via `.env` (see `.env.example`):
+
+- `LLM_PROVIDER`: `groq` (default), `gemini`, `openrouter`, `ollama`, or `offline`
+- `LLM_BASE_URL`: optional override (auto-resolved from provider preset when blank)
+- `LLM_API_KEY`: provider API key (leave blank for automatic deterministic `offline_fallback`; not needed for `ollama` or `offline`)
+- `LLM_MODEL`: optional model override (auto-resolved from provider preset when blank)
+- `LLM_TIMEOUT_S`: HTTP request timeout in seconds (default `15.0`)
+
+Default presets:
+
+| Provider | Base URL | Default Model |
+|---|---|---|
+| `groq` | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` |
+| `openrouter` | `https://openrouter.ai/api/v1` | `meta-llama/llama-3.3-70b-instruct:free` |
+| `ollama` | `http://localhost:11434/v1` | `llama3.2` |
+| `offline` | *(local deterministic fallback)* | `deterministic-offline-v1` |
+
+## ESP32 Hardware and Firmware
+
+PlatformIO firmware and bench hardware documentation for the autonomous electrical load governor and machine-health monitor.
+
+### Capabilities
 
 - **4-Channel 12 V DC Load Governance (`1 Hz`)**: Monitors voltage, current, and power across 4 INA219 sensors (`0x40, 0x41, 0x44, 0x45`) and controls 4 opto-isolated relays (`GPIO 25, 26, 27, 33`).
 - **High-Rate Vibration & FFT (`800 Hz`)**: Captures 256-sample bursts from an MPU6050 (`0x68`) at `800 Hz`, computes 3-axis `rms_g` and `peak_g`, and runs `ArduinoFFT<double>` (`Hann` window + DC removal) on the dominant-variance signed axis to extract `dominant_freq_hz`.
