@@ -1,0 +1,1 @@
+"""GridGuard backend application package."""
