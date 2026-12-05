@@ -10,6 +10,28 @@ quiet_hours:
     - "load_3"
     - "load_4"
 
+branches:
+  - id: "thermal_bus"
+    name: "Thermal Bus"
+    parent_id: "main_bus"
+    max_power_w: 35.0
+    color: "#38BDF8"
+  - id: "drive_bus"
+    name: "Drive Bus"
+    parent_id: "main_bus"
+    max_power_w: 60.0
+    color: "#FACC15"
+  - id: "aux_bus"
+    name: "Aux Bus"
+    parent_id: "main_bus"
+    max_power_w: 50.0
+    color: "#FB923C"
+  - id: "lighting_bus"
+    name: "Lighting Bus"
+    parent_id: "main_bus"
+    max_power_w: 30.0
+    color: "#A78BFA"
+
 loads:
   - id: "load_1"
     name: "Cooling Fan"
@@ -18,6 +40,8 @@ loads:
     sheddable: false
     critical: true
     bus_branch: "Thermal Bus"
+    branch_id: "thermal_bus"
+    parent_id: "thermal_bus"
     gpio_pin: "GPIO25"
     ina219_addr: "0x40"
   - id: "load_2"
@@ -27,6 +51,8 @@ loads:
     sheddable: true
     critical: false
     bus_branch: "Drive Bus"
+    branch_id: "drive_bus"
+    parent_id: "drive_bus"
     gpio_pin: "GPIO26"
     ina219_addr: "0x41"
   - id: "load_3"
@@ -36,6 +62,8 @@ loads:
     sheddable: true
     critical: false
     bus_branch: "Aux Bus"
+    branch_id: "aux_bus"
+    parent_id: "aux_bus"
     gpio_pin: "GPIO27"
     ina219_addr: "0x44"
   - id: "load_4"
@@ -45,6 +73,8 @@ loads:
     sheddable: true
     critical: false
     bus_branch: "Lighting Bus"
+    branch_id: "lighting_bus"
+    parent_id: "lighting_bus"
     gpio_pin: "GPIO14"
     ina219_addr: "0x45"
 

@@ -59,6 +59,16 @@ const config: Config = {
           DEFAULT: "hsl(var(--success))",
           foreground: "hsl(var(--success-foreground))",
         },
+        obsidian: {
+          DEFAULT: "#050505",
+          surface: "#0A0A0A",
+          elevated: "#121212",
+          border: "#262626",
+        },
+        electric: {
+          DEFAULT: "#FACC15",
+          bright: "#FFE600",
+        },
       },
       borderRadius: {
         lg: "var(--radius)",

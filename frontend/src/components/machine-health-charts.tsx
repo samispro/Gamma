@@ -78,14 +78,16 @@ function VibrationTooltip({
   if (!active || !payload || !payload[0]?.payload) return null;
   const d = payload[0].payload;
   return (
-    <div className="rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
-      <div className="mb-1 font-semibold">
+    <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-xs text-[#F5F5F5] shadow-lg">
+      <div className="mb-1 font-semibold text-white">
         {formatTimestamp(d.ts, { utc: true, includeDate: true })}
       </div>
       <div className="space-y-0.5 tabular-nums">
         <div className="flex justify-between gap-4">
           <span className="text-muted-foreground">RMS</span>
-          <span className="font-semibold">{formatVibration(d.rms_g)}</span>
+          <span className="font-semibold text-[#FACC15]">
+            {formatVibration(d.rms_g)}
+          </span>
         </div>
         <div className="flex justify-between gap-4">
           <span className="text-muted-foreground">Peak</span>
@@ -121,13 +123,13 @@ function TemperatureTooltip({
   if (!active || !payload || !payload[0]?.payload) return null;
   const d = payload[0].payload;
   return (
-    <div className="rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
-      <div className="mb-1 font-semibold">
+    <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-xs text-[#F5F5F5] shadow-lg">
+      <div className="mb-1 font-semibold text-white">
         {formatTimestamp(d.ts, { utc: true, includeDate: true })}
       </div>
       <div className="flex justify-between gap-4 tabular-nums">
         <span className="text-muted-foreground">Temperature</span>
-        <span className="font-semibold">
+        <span className="font-semibold text-white">
           {formatTemperature(d.temperature_c)}
         </span>
       </div>
@@ -437,19 +439,19 @@ export function MachineHealthCharts({
                 >
                   <CartesianGrid
                     strokeDasharray="3 3"
-                    stroke="hsl(var(--border))"
+                    stroke="#262626"
                     vertical={false}
                   />
                   <XAxis
                     dataKey="timeLabel"
-                    tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                    stroke="hsl(var(--border))"
+                    tick={{ fontSize: 11, fill: "#A3A3A3" }}
+                    stroke="#262626"
                     minTickGap={24}
                   />
                   <YAxis
                     domain={[0, vibYMax]}
-                    tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                    stroke="hsl(var(--border))"
+                    tick={{ fontSize: 11, fill: "#A3A3A3" }}
+                    stroke="#262626"
                     tickFormatter={(v: number) => `${v.toFixed(2)} g`}
                     width={58}
                   />
@@ -458,14 +460,14 @@ export function MachineHealthCharts({
                   {vibWarn !== null && (
                     <ReferenceLine
                       y={vibWarn}
-                      stroke="hsl(var(--warning))"
+                      stroke="#FFFFFF"
                       strokeDasharray="5 4"
                       strokeWidth={1.5}
                       ifOverflow="extendDomain"
                       label={{
                         value: `Warn (${formatVibration(vibWarn)})`,
                         position: "insideTopRight",
-                        fill: "hsl(var(--warning))",
+                        fill: "#FFFFFF",
                         fontSize: 10,
                       }}
                     />
@@ -473,14 +475,14 @@ export function MachineHealthCharts({
                   {vibCrit !== null && (
                     <ReferenceLine
                       y={vibCrit}
-                      stroke="hsl(var(--destructive))"
+                      stroke="#EF4444"
                       strokeDasharray="4 3"
                       strokeWidth={1.75}
                       ifOverflow="extendDomain"
                       label={{
                         value: `Crit (${formatVibration(vibCrit)})`,
                         position: "insideTopRight",
-                        fill: "hsl(var(--destructive))",
+                        fill: "#EF4444",
                         fontSize: 10,
                       }}
                     />
@@ -490,8 +492,8 @@ export function MachineHealthCharts({
                     type="monotone"
                     dataKey="rms_g"
                     name="Vibration RMS (g)"
-                    stroke="hsl(var(--primary))"
-                    strokeWidth={2}
+                    stroke="#FACC15"
+                    strokeWidth={2.2}
                     connectNulls={false}
                     isAnimationActive={false}
                     dot={(dotProps) => {
@@ -515,8 +517,8 @@ export function MachineHealthCharts({
                             cx={cx}
                             cy={cy}
                             r={5}
-                            fill="hsl(var(--destructive))"
-                            stroke="hsl(var(--background))"
+                            fill="#EF4444"
+                            stroke="#050505"
                             strokeWidth={1.5}
                           />
                         );
@@ -526,12 +528,12 @@ export function MachineHealthCharts({
                           key={`vib-dot-${index ?? payload.epoch_ms}`}
                           cx={cx}
                           cy={cy}
-                          r={2}
-                          fill="hsl(var(--primary))"
+                          r={2.2}
+                          fill="#FACC15"
                         />
                       );
                     }}
-                    activeDot={{ r: 5 }}
+                    activeDot={{ r: 5, fill: "#FFE600", stroke: "#050505", strokeWidth: 1.5 }}
                   />
 
                   {chartData
@@ -542,9 +544,9 @@ export function MachineHealthCharts({
                         x={d.timeLabel}
                         y={d.rms_g as number}
                         r={6}
-                        fill="hsl(var(--destructive))"
+                        fill="#EF4444"
                         fillOpacity={0.25}
-                        stroke="hsl(var(--destructive))"
+                        stroke="#EF4444"
                         strokeWidth={1.5}
                         ifOverflow="extendDomain"
                       />
@@ -656,19 +658,19 @@ export function MachineHealthCharts({
                 >
                   <CartesianGrid
                     strokeDasharray="3 3"
-                    stroke="hsl(var(--border))"
+                    stroke="#262626"
                     vertical={false}
                   />
                   <XAxis
                     dataKey="timeLabel"
-                    tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                    stroke="hsl(var(--border))"
+                    tick={{ fontSize: 11, fill: "#A3A3A3" }}
+                    stroke="#262626"
                     minTickGap={24}
                   />
                   <YAxis
                     domain={tempYDomain}
-                    tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                    stroke="hsl(var(--border))"
+                    tick={{ fontSize: 11, fill: "#A3A3A3" }}
+                    stroke="#262626"
                     tickFormatter={(v: number) => `${v} °C`}
                     width={54}
                   />
@@ -677,14 +679,14 @@ export function MachineHealthCharts({
                   {tempWarn !== null && (
                     <ReferenceLine
                       y={tempWarn}
-                      stroke="hsl(var(--warning))"
+                      stroke="#FACC15"
                       strokeDasharray="5 4"
                       strokeWidth={1.5}
                       ifOverflow="extendDomain"
                       label={{
                         value: `Warn (${formatTemperature(tempWarn)})`,
                         position: "insideTopRight",
-                        fill: "hsl(var(--warning))",
+                        fill: "#FACC15",
                         fontSize: 10,
                       }}
                     />
@@ -692,14 +694,14 @@ export function MachineHealthCharts({
                   {tempCrit !== null && (
                     <ReferenceLine
                       y={tempCrit}
-                      stroke="hsl(var(--destructive))"
+                      stroke="#EF4444"
                       strokeDasharray="4 3"
                       strokeWidth={1.75}
                       ifOverflow="extendDomain"
                       label={{
                         value: `Crit (${formatTemperature(tempCrit)})`,
                         position: "insideTopRight",
-                        fill: "hsl(var(--destructive))",
+                        fill: "#EF4444",
                         fontSize: 10,
                       }}
                     />
@@ -709,8 +711,8 @@ export function MachineHealthCharts({
                     type="monotone"
                     dataKey="temperature_c"
                     name="Temperature (°C)"
-                    stroke="hsl(var(--warning))"
-                    strokeWidth={2}
+                    stroke="#FFFFFF"
+                    strokeWidth={2.2}
                     connectNulls={false}
                     isAnimationActive={false}
                     dot={(dotProps) => {
@@ -734,8 +736,8 @@ export function MachineHealthCharts({
                             cx={cx}
                             cy={cy}
                             r={5}
-                            fill="hsl(var(--destructive))"
-                            stroke="hsl(var(--background))"
+                            fill="#EF4444"
+                            stroke="#050505"
                             strokeWidth={1.5}
                           />
                         );
@@ -745,12 +747,12 @@ export function MachineHealthCharts({
                           key={`temp-dot-${index ?? payload.epoch_ms}`}
                           cx={cx}
                           cy={cy}
-                          r={2}
-                          fill="hsl(var(--warning))"
+                          r={2.2}
+                          fill="#FFFFFF"
                         />
                       );
                     }}
-                    activeDot={{ r: 5 }}
+                    activeDot={{ r: 5, fill: "#FACC15", stroke: "#050505", strokeWidth: 1.5 }}
                   />
 
                   {chartData
@@ -761,9 +763,9 @@ export function MachineHealthCharts({
                         x={d.timeLabel}
                         y={d.temperature_c as number}
                         r={6}
-                        fill="hsl(var(--destructive))"
+                        fill="#EF4444"
                         fillOpacity={0.25}
-                        stroke="hsl(var(--destructive))"
+                        stroke="#EF4444"
                         strokeWidth={1.5}
                         ifOverflow="extendDomain"
                       />

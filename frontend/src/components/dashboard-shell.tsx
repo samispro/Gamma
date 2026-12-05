@@ -5,9 +5,15 @@ import Link from "next/link";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
+  Cpu,
   Eye,
+  GitBranch,
+  HeartPulse,
+  LayoutDashboard,
   Radio,
   RefreshCw,
+  Scale,
   ShieldCheck,
   WifiOff,
   Zap,
@@ -25,13 +31,15 @@ import { PowerCapChart } from "@/components/power-cap-chart";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
 import {
   ApiError,
+  addTopologyBranch,
   addTopologyCircuit,
   approveAction,
+  deleteTopologyBranch,
   deleteTopologyCircuit,
   denyAction,
+  exportTopologyCode,
   getApiBaseUrl,
   getApprovals,
   getAuditLog,
@@ -46,12 +54,16 @@ import {
   getTopology,
   setSource,
   triggerSimulatorScenario,
+  updateTopologyCircuit,
 } from "@/lib/api";
 import type {
   ApprovalItem,
   AuditLogEntry,
   AuditQueryParams,
+  BranchCreateInput,
   CircuitCreateInput,
+  CircuitUpdateInput,
+  DashboardPageSection,
   DashboardShellProps,
   HealthResponse,
   Incident,
@@ -65,6 +77,8 @@ import type {
   StreamTransport,
   TelemetryPayload,
   TelemetrySource,
+  TopologyExportFormat,
+  TopologyExportResponse,
   TopologyResponse,
 } from "@/lib/types";
 import { formatTimestamp } from "@/lib/utils";
@@ -159,11 +173,57 @@ function mergeTelemetryLoadsIntoLoadState(
   });
 }
 
+const NAV_ITEMS: Array<{
+  section: DashboardPageSection;
+  label: string;
+  href: string;
+  description: string;
+  icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
+}> = [
+  {
+    section: "overview",
+    label: "Overview",
+    href: "/",
+    description: "Live bus draw, operator controls, and full system summary",
+    icon: LayoutDashboard,
+  },
+  {
+    section: "topology",
+    label: "Circuit Topology",
+    href: "/topology",
+    description: "Interactive circuit canvas, branches, and firmware code export",
+    icon: GitBranch,
+  },
+  {
+    section: "automation",
+    label: "Automation Flow",
+    href: "/automation",
+    description: "Autonomous control loop, approval queue, and incident feed",
+    icon: Cpu,
+  },
+  {
+    section: "health",
+    label: "Machine Health",
+    href: "/health",
+    description: "FFT vibration spectrum, thermal trends, and load channels",
+    icon: HeartPulse,
+  },
+  {
+    section: "governance",
+    label: "Governance & Audit",
+    href: "/governance",
+    description: "Deterministic safety policy, audit log, and approval ledger",
+    icon: Scale,
+  },
+];
+
 export function DashboardShell({
   initialJudgeMode = false,
   lockedJudgeRoute = false,
+  initialSection = "overview",
 }: DashboardShellProps) {
   const judgeMode = Boolean(lockedJudgeRoute || initialJudgeMode);
+  const activeSection: DashboardPageSection = initialSection;
 
   const [health, setHealth] = React.useState<HealthResponse | null>(null);
   const [latestTelemetry, setLatestTelemetry] =
@@ -677,6 +737,35 @@ export function DashboardShell({
     [judgeMode, fetchSnapshot]
   );
 
+  const handleUpdateCircuit = React.useCallback(
+    async (loadId: string, patch: CircuitUpdateInput) => {
+      if (judgeMode) return;
+      setOperatorBusy(true);
+      setActionError(null);
+      setActionFeedback(null);
+      try {
+        const updated = await updateTopologyCircuit(loadId, patch);
+        if (!mountedRef.current) return;
+        setTopology(updated);
+        setActionFeedback(`Updated circuit "${loadId}" configuration.`);
+        void fetchSnapshot(
+          unmountControllerRef.current?.signal ?? undefined,
+          false
+        );
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const msg = extractErrorMessage(err);
+        setActionError(msg);
+        throw new Error(msg);
+      } finally {
+        if (mountedRef.current) {
+          setOperatorBusy(false);
+        }
+      }
+    },
+    [judgeMode, fetchSnapshot]
+  );
+
   const handleRemoveCircuit = React.useCallback(
     async (loadId: string) => {
       if (judgeMode) return;
@@ -704,39 +793,137 @@ export function DashboardShell({
     [judgeMode, fetchSnapshot]
   );
 
+  const handleAddBranch = React.useCallback(
+    async (input: BranchCreateInput) => {
+      if (judgeMode) return;
+      setOperatorBusy(true);
+      setActionError(null);
+      setActionFeedback(null);
+      try {
+        const updated = await addTopologyBranch(input);
+        if (!mountedRef.current) return;
+        setTopology(updated);
+        setActionFeedback(
+          `Added branch "${input.name}" (${input.id}) under ${input.parent_id}.`
+        );
+        void fetchSnapshot(
+          unmountControllerRef.current?.signal ?? undefined,
+          false
+        );
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const msg = extractErrorMessage(err);
+        setActionError(msg);
+        throw new Error(msg);
+      } finally {
+        if (mountedRef.current) {
+          setOperatorBusy(false);
+        }
+      }
+    },
+    [judgeMode, fetchSnapshot]
+  );
+
+  const handleRemoveBranch = React.useCallback(
+    async (branchId: string) => {
+      if (judgeMode) return;
+      setOperatorBusy(true);
+      setActionError(null);
+      setActionFeedback(null);
+      try {
+        const updated = await deleteTopologyBranch(branchId);
+        if (!mountedRef.current) return;
+        setTopology(updated);
+        setActionFeedback(`Removed branch "${branchId}" from topology.`);
+        void fetchSnapshot(
+          unmountControllerRef.current?.signal ?? undefined,
+          false
+        );
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const msg = extractErrorMessage(err);
+        setActionError(msg);
+        throw new Error(msg);
+      } finally {
+        if (mountedRef.current) {
+          setOperatorBusy(false);
+        }
+      }
+    },
+    [judgeMode, fetchSnapshot]
+  );
+
+  const handleExportTopology = React.useCallback(
+    async (format: TopologyExportFormat): Promise<TopologyExportResponse> => {
+      setActionError(null);
+      try {
+        return await exportTopologyCode(format);
+      } catch (err) {
+        const msg = extractErrorMessage(err);
+        if (mountedRef.current) {
+          setActionError(msg);
+        }
+        throw new Error(msg);
+      }
+    },
+    []
+  );
+
   const apiBaseUrl = getApiBaseUrl();
   const hasTelemetry =
     latestTelemetry !== null || telemetryHistory.length > 0 || loads.length > 0;
 
+  const resolveNavHref = React.useCallback(
+    (item: (typeof NAV_ITEMS)[number]): string => {
+      if (!judgeMode) {
+        return item.href;
+      }
+      if (item.section === "overview") {
+        return lockedJudgeRoute ? "/judge" : "/?mode=judge";
+      }
+      return `${item.href}?mode=judge`;
+    },
+    [judgeMode, lockedJudgeRoute]
+  );
+
+  const activeNavMeta =
+    NAV_ITEMS.find((item) => item.section === activeSection) ?? NAV_ITEMS[0];
+
   return (
     <div
-      className="min-h-screen bg-background text-foreground"
+      className="min-h-screen bg-[#050505] text-[#FAFAFA]"
       data-testid="gridguard-dashboard"
       data-mode={judgeMode ? "judge" : "operator"}
+      data-section={activeSection}
     >
-      <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur">
+      <header className="sticky top-0 z-30 border-b border-[#262626] bg-[#050505]/95 backdrop-blur">
         <div className="container mx-auto flex flex-wrap items-center justify-between gap-3 py-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-primary/40 bg-primary/10 text-primary">
+            <Link
+              href={resolveNavHref(NAV_ITEMS[0])}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#FACC15]/60 bg-[#FACC15]/15 text-[#FACC15] transition-colors hover:bg-[#FACC15]/25"
+            >
               <Zap className="h-5 w-5" aria-hidden="true" />
-            </div>
+            </Link>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg font-bold tracking-tight">GridGuard</h1>
+                <h1 className="text-lg font-bold tracking-tight text-white">
+                  GridGuard
+                </h1>
                 {judgeMode ? (
                   <Badge
                     variant="secondary"
                     data-testid="judge-mode-badge"
-                    className="gap-1"
+                    className="gap-1 border border-[#262626] bg-[#121212] text-[#F5F5F5]"
                   >
-                    <Eye className="h-3 w-3" aria-hidden="true" />
+                    <Eye className="h-3 w-3 text-[#FACC15]" aria-hidden="true" />
                     Read-Only Judge Mode
                   </Badge>
                 ) : (
                   <Badge
                     variant="default"
                     data-testid="operator-mode-badge"
-                    className="gap-1"
+                    className="gap-1 bg-[#FACC15] text-[#050505] font-semibold"
                   >
                     <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                     Operator Mode
@@ -761,7 +948,11 @@ export function DashboardShell({
                     Backend Connected
                   </Badge>
                 ) : (
-                  <Badge variant="outline" data-testid="backend-status-badge">
+                  <Badge
+                    variant="outline"
+                    data-testid="backend-status-badge"
+                    className="border-[#262626] text-muted-foreground"
+                  >
                     Connecting...
                   </Badge>
                 )}
@@ -772,37 +963,7 @@ export function DashboardShell({
             </div>
           </div>
 
-          <nav
-            aria-label="Dashboard Navigation"
-            className="flex flex-wrap items-center gap-2 text-xs"
-          >
-            <a
-              href="#power-telemetry"
-              className="rounded-md px-2.5 py-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-            >
-              Power &amp; Loads
-            </a>
-            <a
-              href="#machine-health"
-              className="rounded-md px-2.5 py-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-            >
-              Machine Health
-            </a>
-            <a
-              href="#governance"
-              className="rounded-md px-2.5 py-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-            >
-              Approvals &amp; Incidents
-            </a>
-            <a
-              href="#audit-policy"
-              className="rounded-md px-2.5 py-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-            >
-              Audit &amp; Policy
-            </a>
-
-            <Separator orientation="vertical" className="mx-1 hidden h-5 sm:block" />
-
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             {lastUpdatedAt && (
               <span
                 data-testid="last-updated-readout"
@@ -820,6 +981,7 @@ export function DashboardShell({
                   variant="outline"
                   disabled={isRefreshing}
                   data-testid="refresh-dashboard-btn"
+                  className="border-[#262626] bg-[#0A0A0A] text-white hover:border-[#FACC15]/60 hover:bg-[#141414] hover:text-[#FACC15]"
                   onClick={() =>
                     void fetchSnapshot(
                       unmountControllerRef.current?.signal ?? undefined,
@@ -838,9 +1000,9 @@ export function DashboardShell({
                 <Link
                   href="/judge"
                   data-testid="enter-judge-mode-link"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#262626] bg-[#0A0A0A] px-3 text-xs font-medium text-white shadow-sm transition-colors hover:border-[#FACC15]/60 hover:bg-[#141414] hover:text-[#FACC15]"
                 >
-                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Eye className="h-3.5 w-3.5 text-[#FACC15]" aria-hidden="true" />
                   Judge Mode
                 </Link>
               </>
@@ -850,11 +1012,40 @@ export function DashboardShell({
               <Link
                 href="/"
                 data-testid="exit-judge-mode-link"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#FACC15]/50 bg-[#0A0A0A] px-3 text-xs font-medium text-[#FACC15] shadow-sm transition-colors hover:bg-[#FACC15] hover:text-[#050505]"
               >
                 Exit Judge Mode
               </Link>
             )}
+          </div>
+        </div>
+
+        <div className="border-t border-[#1F1F1F] bg-[#0A0A0A]/90">
+          <nav
+            aria-label="Dashboard Navigation"
+            data-testid="dashboard-primary-nav"
+            className="container mx-auto flex items-center gap-1.5 overflow-x-auto py-2 text-xs"
+          >
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = item.section === activeSection;
+              return (
+                <Link
+                  key={item.section}
+                  href={resolveNavHref(item)}
+                  data-testid={`nav-link-${item.section}`}
+                  aria-current={isActive ? "page" : undefined}
+                  className={
+                    isActive
+                      ? "inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[#FACC15] px-3 py-1.5 font-semibold text-[#050505] shadow-sm transition-colors"
+                      : "inline-flex shrink-0 items-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 font-medium text-[#D4D4D4] transition-colors hover:border-[#262626] hover:bg-[#141414] hover:text-white"
+                  }
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
           </nav>
         </div>
       </header>
@@ -932,130 +1123,336 @@ export function DashboardShell({
           </Alert>
         )}
 
-        <section aria-label="Operator Console" className="space-y-4">
-          <OperatorConsole
-            sourceState={sourceState}
-            health={health}
-            streamStatus={streamStatus}
-            streamTransport={streamTransport}
-            judgeMode={judgeMode}
-            busy={operatorBusy}
-            activeScenario={activeScenario}
-            onSourceChange={judgeMode ? undefined : handleSourceChange}
-            onTriggerScenario={judgeMode ? undefined : handleTriggerScenario}
-          />
-          {sourceState?.source === "esp32" && latestTelemetry === null && backendReachable === true && (
-            <Alert variant="default" data-testid="esp32-waiting-banner" className="border-amber-500/40 bg-amber-500/5">
-              <Radio className="h-4 w-4 text-amber-500" aria-hidden="true" />
-              <AlertTitle>Live ESP32 Mode Active — Simulator Muted</AlertTitle>
-              <AlertDescription>
-                Listening exclusively for hardware MQTT telemetry on{" "}
-                <span className="font-mono font-semibold">
-                  gridguard/lab1/{sourceState.active_node}/telemetry
-                </span>
-                . Power on and connect your ESP32 node, or switch back to Simulator in the Operator Console.
-              </AlertDescription>
-            </Alert>
-          )}
-        </section>
+        {activeSection !== "overview" && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#262626] bg-[#0A0A0A] px-4 py-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-[#FACC15]" />
+                <h2 className="text-base font-bold tracking-tight text-white">
+                  {activeNavMeta.label}
+                </h2>
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {activeNavMeta.description}
+              </p>
+            </div>
+            <Link
+              href={resolveNavHref(NAV_ITEMS[0])}
+              className="inline-flex items-center gap-1 rounded-md border border-[#262626] bg-[#121212] px-3 py-1.5 text-xs font-medium text-[#F5F5F5] transition-colors hover:border-[#FACC15]/60 hover:text-[#FACC15]"
+            >
+              Back to Overview
+            </Link>
+          </div>
+        )}
 
-        <section
-          id="automation-flow"
-          aria-label="Autonomous Control Loop"
-          className="space-y-4"
-        >
-          <AutomationFlow
-            latestTelemetry={latestTelemetry}
-            policy={policy}
-            incidents={incidents}
-            approvals={approvals}
-            auditEntries={auditEntries}
-            latency={latencyMetrics}
-            sourceState={sourceState}
-            streamStatus={streamStatus}
-          />
-        </section>
+        {activeSection === "overview" && (
+          <>
+            <section aria-label="Operator Console" className="space-y-4">
+              <OperatorConsole
+                sourceState={sourceState}
+                health={health}
+                streamStatus={streamStatus}
+                streamTransport={streamTransport}
+                judgeMode={judgeMode}
+                busy={operatorBusy}
+                activeScenario={activeScenario}
+                onSourceChange={judgeMode ? undefined : handleSourceChange}
+                onTriggerScenario={
+                  judgeMode ? undefined : handleTriggerScenario
+                }
+              />
+              {sourceState?.source === "esp32" &&
+                latestTelemetry === null &&
+                backendReachable === true && (
+                  <Alert
+                    variant="default"
+                    data-testid="esp32-waiting-banner"
+                    className="border-[#FACC15]/40 bg-[#FACC15]/5"
+                  >
+                    <Radio
+                      className="h-4 w-4 text-[#FACC15]"
+                      aria-hidden="true"
+                    />
+                    <AlertTitle>
+                      Live ESP32 Mode Active — Simulator Muted
+                    </AlertTitle>
+                    <AlertDescription>
+                      Listening exclusively for hardware MQTT telemetry on{" "}
+                      <span className="font-mono font-semibold text-white">
+                        gridguard/lab1/{sourceState.active_node}/telemetry
+                      </span>
+                      . Power on and connect your ESP32 node, or switch back to
+                      Simulator in the Operator Console.
+                    </AlertDescription>
+                  </Alert>
+                )}
+            </section>
 
-        <section
-          id="circuit-topology"
-          aria-label="Circuit Topology"
-          className="space-y-4"
-        >
-          <CircuitTopology
-            topology={topology}
-            loads={loads}
-            latestTelemetry={latestTelemetry}
-            policy={policy}
-            sourceState={sourceState}
-            judgeMode={judgeMode}
-            busy={operatorBusy}
-            onAddCircuit={judgeMode ? undefined : handleAddCircuit}
-            onRemoveCircuit={judgeMode ? undefined : handleRemoveCircuit}
-          />
-        </section>
+            <section
+              aria-label="Dedicated Engineering Workspaces"
+              className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
+            >
+              {NAV_ITEMS.filter((item) => item.section !== "overview").map(
+                (item) => {
+                  const Icon = item.icon;
+                  return (
+                    <Link
+                      key={item.section}
+                      href={resolveNavHref(item)}
+                      className="group flex items-start justify-between gap-3 rounded-lg border border-[#262626] bg-[#0A0A0A] p-3.5 transition-colors hover:border-[#FACC15]/70 hover:bg-[#111111]"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-white group-hover:text-[#FACC15]">
+                          <Icon
+                            className="h-3.5 w-3.5 text-[#FACC15]"
+                            aria-hidden="true"
+                          />
+                          <span>{item.label}</span>
+                        </div>
+                        <p className="text-[11px] leading-snug text-muted-foreground">
+                          {item.description}
+                        </p>
+                      </div>
+                      <ArrowUpRight
+                        className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[#FACC15]"
+                        aria-hidden="true"
+                      />
+                    </Link>
+                  );
+                }
+              )}
+            </section>
 
-        <section
-          id="power-telemetry"
-          aria-label="Power and Load Telemetry"
-          className="space-y-6"
-        >
-          <PowerCapChart
-            history={telemetryHistory}
-            policy={policy}
-            latest={latestTelemetry}
-          />
-          <LoadCards
-            loads={loads}
-            latestTelemetry={latestTelemetry}
-            policyLoads={policy?.loads}
-          />
-        </section>
+            <section
+              id="automation-flow"
+              aria-label="Autonomous Control Loop"
+              className="space-y-4"
+            >
+              <AutomationFlow
+                latestTelemetry={latestTelemetry}
+                policy={policy}
+                incidents={incidents}
+                approvals={approvals}
+                auditEntries={auditEntries}
+                latency={latencyMetrics}
+                sourceState={sourceState}
+                streamStatus={streamStatus}
+              />
+            </section>
 
-        <section
-          id="machine-health"
-          aria-label="Machine Health Trends"
-          className="space-y-4"
-        >
-          <MachineHealthCharts
-            history={telemetryHistory}
-            incidents={incidents}
-            thresholds={policy?.thresholds}
-          />
-        </section>
+            <section
+              id="circuit-topology"
+              aria-label="Circuit Topology"
+              className="space-y-4"
+            >
+              <CircuitTopology
+                topology={topology}
+                loads={loads}
+                latestTelemetry={latestTelemetry}
+                policy={policy}
+                sourceState={sourceState}
+                judgeMode={judgeMode}
+                busy={operatorBusy}
+                onAddCircuit={judgeMode ? undefined : handleAddCircuit}
+                onUpdateCircuit={judgeMode ? undefined : handleUpdateCircuit}
+                onRemoveCircuit={judgeMode ? undefined : handleRemoveCircuit}
+                onAddBranch={judgeMode ? undefined : handleAddBranch}
+                onRemoveBranch={judgeMode ? undefined : handleRemoveBranch}
+                onExportTopology={handleExportTopology}
+              />
+            </section>
 
-        <section
-          id="governance"
-          aria-label="Approvals and Incidents"
-          className="grid grid-cols-1 gap-6 xl:grid-cols-12"
-        >
-          <div className="xl:col-span-5">
-            <ApprovalQueue
-              approvals={approvals}
+            <section
+              id="power-telemetry"
+              aria-label="Power and Load Telemetry"
+              className="space-y-6"
+            >
+              <PowerCapChart
+                history={telemetryHistory}
+                policy={policy}
+                latest={latestTelemetry}
+              />
+              <LoadCards
+                loads={loads}
+                latestTelemetry={latestTelemetry}
+                policyLoads={policy?.loads}
+              />
+            </section>
+
+            <section
+              id="machine-health"
+              aria-label="Machine Health Trends"
+              className="space-y-4"
+            >
+              <MachineHealthCharts
+                history={telemetryHistory}
+                incidents={incidents}
+                thresholds={policy?.thresholds}
+              />
+            </section>
+
+            <section
+              id="governance"
+              aria-label="Approvals and Incidents"
+              className="grid grid-cols-1 gap-6 xl:grid-cols-12"
+            >
+              <div className="xl:col-span-5">
+                <ApprovalQueue
+                  approvals={approvals}
+                  judgeMode={judgeMode}
+                  pendingActionId={pendingApprovalId}
+                  onApprove={judgeMode ? undefined : handleApprove}
+                  onDeny={judgeMode ? undefined : handleDeny}
+                />
+              </div>
+              <div className="xl:col-span-7">
+                <IncidentFeed incidents={incidents} judgeMode={judgeMode} />
+              </div>
+            </section>
+
+            <section
+              id="audit-policy"
+              aria-label="Audit Log and Policy Configuration"
+              className="space-y-6"
+            >
+              <AuditLog
+                entries={auditEntries}
+                latency={latencyMetrics}
+                judgeMode={judgeMode}
+                filters={judgeMode ? undefined : auditFilters}
+                onFiltersChange={
+                  judgeMode ? undefined : handleAuditFiltersChange
+                }
+              />
+              <PolicyView policy={policy} />
+            </section>
+          </>
+        )}
+
+        {activeSection === "topology" && (
+          <section
+            id="circuit-topology"
+            aria-label="Circuit Topology Studio"
+            className="space-y-4"
+          >
+            <CircuitTopology
+              topology={topology}
+              loads={loads}
+              latestTelemetry={latestTelemetry}
+              policy={policy}
+              sourceState={sourceState}
               judgeMode={judgeMode}
-              pendingActionId={pendingApprovalId}
-              onApprove={judgeMode ? undefined : handleApprove}
-              onDeny={judgeMode ? undefined : handleDeny}
+              busy={operatorBusy}
+              onAddCircuit={judgeMode ? undefined : handleAddCircuit}
+              onUpdateCircuit={judgeMode ? undefined : handleUpdateCircuit}
+              onRemoveCircuit={judgeMode ? undefined : handleRemoveCircuit}
+              onAddBranch={judgeMode ? undefined : handleAddBranch}
+              onRemoveBranch={judgeMode ? undefined : handleRemoveBranch}
+              onExportTopology={handleExportTopology}
             />
-          </div>
-          <div className="xl:col-span-7">
-            <IncidentFeed incidents={incidents} judgeMode={judgeMode} />
-          </div>
-        </section>
+          </section>
+        )}
 
-        <section
-          id="audit-policy"
-          aria-label="Audit Log and Policy Configuration"
-          className="space-y-6"
-        >
-          <AuditLog
-            entries={auditEntries}
-            latency={latencyMetrics}
-            judgeMode={judgeMode}
-            filters={judgeMode ? undefined : auditFilters}
-            onFiltersChange={judgeMode ? undefined : handleAuditFiltersChange}
-          />
-          <PolicyView policy={policy} />
-        </section>
+        {activeSection === "automation" && (
+          <>
+            <section
+              id="automation-flow"
+              aria-label="Autonomous Control Loop"
+              className="space-y-4"
+            >
+              <AutomationFlow
+                latestTelemetry={latestTelemetry}
+                policy={policy}
+                incidents={incidents}
+                approvals={approvals}
+                auditEntries={auditEntries}
+                latency={latencyMetrics}
+                sourceState={sourceState}
+                streamStatus={streamStatus}
+              />
+            </section>
+
+            <section
+              id="governance"
+              aria-label="Approvals and Incidents"
+              className="grid grid-cols-1 gap-6 xl:grid-cols-12"
+            >
+              <div className="xl:col-span-5">
+                <ApprovalQueue
+                  approvals={approvals}
+                  judgeMode={judgeMode}
+                  pendingActionId={pendingApprovalId}
+                  onApprove={judgeMode ? undefined : handleApprove}
+                  onDeny={judgeMode ? undefined : handleDeny}
+                />
+              </div>
+              <div className="xl:col-span-7">
+                <IncidentFeed incidents={incidents} judgeMode={judgeMode} />
+              </div>
+            </section>
+          </>
+        )}
+
+        {activeSection === "health" && (
+          <>
+            <section
+              id="machine-health"
+              aria-label="Machine Health Trends"
+              className="space-y-4"
+            >
+              <MachineHealthCharts
+                history={telemetryHistory}
+                incidents={incidents}
+                thresholds={policy?.thresholds}
+              />
+            </section>
+            <section
+              id="power-telemetry"
+              aria-label="Load Telemetry Channels"
+              className="space-y-6"
+            >
+              <LoadCards
+                loads={loads}
+                latestTelemetry={latestTelemetry}
+                policyLoads={policy?.loads}
+              />
+            </section>
+          </>
+        )}
+
+        {activeSection === "governance" && (
+          <>
+            <section
+              id="governance"
+              aria-label="Approval Queue"
+              className="space-y-4"
+            >
+              <ApprovalQueue
+                approvals={approvals}
+                judgeMode={judgeMode}
+                pendingActionId={pendingApprovalId}
+                onApprove={judgeMode ? undefined : handleApprove}
+                onDeny={judgeMode ? undefined : handleDeny}
+              />
+            </section>
+            <section
+              id="audit-policy"
+              aria-label="Policy Configuration and Audit Log"
+              className="space-y-6"
+            >
+              <PolicyView policy={policy} />
+              <AuditLog
+                entries={auditEntries}
+                latency={latencyMetrics}
+                judgeMode={judgeMode}
+                filters={judgeMode ? undefined : auditFilters}
+                onFiltersChange={
+                  judgeMode ? undefined : handleAuditFiltersChange
+                }
+              />
+            </section>
+          </>
+        )}
       </main>
     </div>
   );

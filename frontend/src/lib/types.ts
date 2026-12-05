@@ -347,6 +347,20 @@ export type StreamEvent =
   | { type: "connected"; ts: string; data?: Record<string, unknown> }
   | { type: "heartbeat"; ts: string; data?: Record<string, unknown> };
 
+export interface BranchNode {
+  id: string;
+  name: string;
+  parent_id: string;
+  max_power_w: number;
+  color: string;
+}
+
+export interface TopologyEdge {
+  from: string;
+  to: string;
+  kind: "branch" | "circuit";
+}
+
 export interface CircuitNode {
   id: string;
   name: string;
@@ -355,6 +369,8 @@ export interface CircuitNode {
   sheddable: boolean;
   critical: boolean;
   bus_branch: string;
+  branch_id?: string;
+  parent_id?: string;
   gpio_pin: string;
   ina219_addr: string;
   source: TelemetrySource | string;
@@ -382,6 +398,16 @@ export interface TopologyResponse {
   bus: TopologyBus;
   count: number;
   circuits: CircuitNode[];
+  branches?: BranchNode[];
+  edges?: TopologyEdge[];
+}
+
+export interface BranchCreateInput {
+  id: string;
+  name: string;
+  parent_id: string;
+  max_power_w: number;
+  color: string;
 }
 
 export interface CircuitCreateInput {
@@ -392,8 +418,27 @@ export interface CircuitCreateInput {
   sheddable: boolean;
   critical: boolean;
   bus_branch: string;
+  branch_id?: string;
+  parent_id?: string;
   gpio_pin: string;
   ina219_addr: string;
+}
+
+export type CircuitUpdateInput = Partial<Omit<CircuitCreateInput, "id">> & {
+  branch_id?: string;
+  parent_id?: string;
+};
+
+export type TopologyExportFormat = "esp32" | "python" | "json";
+
+export interface TopologyExportResponse {
+  format: TopologyExportFormat;
+  filename: string;
+  mime_type: string;
+  content: string;
+  circuit_count: number;
+  branch_count: number;
+  generated_at: string;
 }
 
 export interface CircuitTopologyProps {
@@ -405,7 +450,16 @@ export interface CircuitTopologyProps {
   judgeMode: boolean;
   busy?: boolean;
   onAddCircuit?: (input: CircuitCreateInput) => Promise<void> | void;
+  onUpdateCircuit?: (
+    loadId: string,
+    patch: CircuitUpdateInput
+  ) => Promise<void> | void;
   onRemoveCircuit?: (loadId: string) => Promise<void> | void;
+  onAddBranch?: (input: BranchCreateInput) => Promise<void> | void;
+  onRemoveBranch?: (branchId: string) => Promise<void> | void;
+  onExportTopology?: (
+    format: TopologyExportFormat
+  ) => Promise<TopologyExportResponse>;
 }
 
 export interface AutomationFlowProps {
@@ -475,7 +529,15 @@ export interface OperatorConsoleProps {
   onTriggerScenario?: (scenario: SimulatorScenario) => Promise<void> | void;
 }
 
+export type DashboardPageSection =
+  | "overview"
+  | "topology"
+  | "automation"
+  | "health"
+  | "governance";
+
 export interface DashboardShellProps {
   initialJudgeMode?: boolean;
   lockedJudgeRoute?: boolean;
+  initialSection?: DashboardPageSection;
 }

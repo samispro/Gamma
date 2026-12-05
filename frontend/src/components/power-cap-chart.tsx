@@ -61,14 +61,16 @@ function PowerChartTooltip({
       : null;
 
   return (
-    <div className="rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
-      <div className="mb-1 font-semibold">
+    <div className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-xs text-[#F5F5F5] shadow-lg">
+      <div className="mb-1 font-semibold text-white">
         {formatTimestamp(point.ts, { utc: true, includeDate: true })}
       </div>
       <div className="space-y-0.5 tabular-nums">
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">Total Power</span>
-          <span className="font-semibold">{formatWatts(point.total_power_w)}</span>
+          <span className="font-semibold text-[#FACC15]">
+            {formatWatts(point.total_power_w)}
+          </span>
         </div>
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">Bus Voltage</span>
@@ -336,32 +338,32 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
                     <linearGradient id="powerAreaGrad" x1="0" y1="0" x2="0" y2="1">
                       <stop
                         offset="5%"
-                        stopColor="hsl(var(--primary))"
+                        stopColor="#FACC15"
                         stopOpacity={0.35}
                       />
                       <stop
                         offset="95%"
-                        stopColor="hsl(var(--primary))"
-                        stopOpacity={0.03}
+                        stopColor="#FACC15"
+                        stopOpacity={0.02}
                       />
                     </linearGradient>
                   </defs>
 
                   <CartesianGrid
                     strokeDasharray="3 3"
-                    stroke="hsl(var(--border))"
+                    stroke="#262626"
                     vertical={false}
                   />
                   <XAxis
                     dataKey="timeLabel"
-                    tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                    stroke="hsl(var(--border))"
+                    tick={{ fontSize: 11, fill: "#A3A3A3" }}
+                    stroke="#262626"
                     minTickGap={24}
                   />
                   <YAxis
                     domain={[0, yMax]}
-                    tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                    stroke="hsl(var(--border))"
+                    tick={{ fontSize: 11, fill: "#A3A3A3" }}
+                    stroke="#262626"
                     tickFormatter={(v: number) => `${v} W`}
                     width={56}
                   />
@@ -373,8 +375,8 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
                     type="monotone"
                     dataKey="total_power_w"
                     name="Total Power (W)"
-                    stroke="hsl(var(--primary))"
-                    strokeWidth={2.2}
+                    stroke="#FACC15"
+                    strokeWidth={2.4}
                     fill="url(#powerAreaGrad)"
                     isAnimationActive={false}
                     dot={(dotProps) => {
@@ -402,8 +404,8 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
                             cx={cx}
                             cy={cy}
                             r={4.5}
-                            fill="hsl(var(--destructive))"
-                            stroke="hsl(var(--background))"
+                            fill="#EF4444"
+                            stroke="#050505"
                             strokeWidth={1.5}
                           />
                         );
@@ -413,25 +415,25 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
                           key={`dot-${index ?? payload.epoch_ms}`}
                           cx={cx}
                           cy={cy}
-                          r={2}
-                          fill="hsl(var(--primary))"
+                          r={2.2}
+                          fill="#FACC15"
                         />
                       );
                     }}
-                    activeDot={{ r: 5 }}
+                    activeDot={{ r: 5, fill: "#FFE600", stroke: "#050505", strokeWidth: 1.5 }}
                   />
 
                   {policyCapW !== null && (
                     <ReferenceLine
                       y={policyCapW}
-                      stroke="hsl(var(--warning))"
+                      stroke="#FFFFFF"
                       strokeDasharray="6 4"
                       strokeWidth={2}
                       ifOverflow="extendDomain"
                       label={{
                         value: `Policy Cap (${formatWatts(policyCapW)})`,
                         position: "insideTopRight",
-                        fill: "hsl(var(--warning))",
+                        fill: "#FFFFFF",
                         fontSize: 11,
                       }}
                     />
@@ -441,7 +443,7 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
                     (quietCapW !== null || effectiveCapW !== null) && (
                       <ReferenceLine
                         y={(quietCapW ?? effectiveCapW) as number}
-                        stroke="hsl(var(--destructive))"
+                        stroke="#EF4444"
                         strokeDasharray="4 3"
                         strokeWidth={2}
                         ifOverflow="extendDomain"
@@ -450,7 +452,7 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
                             quietCapW ?? effectiveCapW
                           )})`,
                           position: "insideBottomRight",
-                          fill: "hsl(var(--destructive))",
+                          fill: "#EF4444",
                           fontSize: 11,
                         }}
                       />
@@ -461,14 +463,14 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
                     effectiveCapW !== null && (
                       <ReferenceLine
                         y={effectiveCapW}
-                        stroke="hsl(var(--warning))"
+                        stroke="#FFFFFF"
                         strokeDasharray="6 4"
                         strokeWidth={2}
                         ifOverflow="extendDomain"
                         label={{
                           value: `Power Cap (${formatWatts(effectiveCapW)})`,
                           position: "insideTopRight",
-                          fill: "hsl(var(--warning))",
+                          fill: "#FFFFFF",
                           fontSize: 11,
                         }}
                       />
@@ -479,13 +481,13 @@ export function PowerCapChart({ history, policy, latest }: PowerCapChartProps) {
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <div className="flex flex-wrap items-center gap-4">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-primary" />
+                <span className="inline-flex items-center gap-1.5 text-[#F5F5F5]">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#FACC15]" />
                   Total Power ({sourcePoints.length} samples)
                 </span>
                 {policyCapW !== null && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-0.5 w-4 border-t-2 border-dashed border-warning" />
+                  <span className="inline-flex items-center gap-1.5 text-white">
+                    <span className="h-0.5 w-4 border-t-2 border-dashed border-white" />
                     Policy Cap: {formatWatts(policyCapW)}
                   </span>
                 )}

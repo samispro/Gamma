@@ -1,11 +1,14 @@
 from datetime import datetime, time, timezone
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import yaml
 
 from app.config import get_settings
 from app.schemas import (
+    BranchConfig,
+    CircuitUpdateRequest,
     CommandAction,
     LoadPolicyConfig,
     PolicyConfig,
@@ -15,6 +18,10 @@ from app.schemas import (
     ProposedAction,
     TelemetryPayload,
 )
+
+
+class TopologyConflictError(ValueError):
+    """Raised when adding a branch or circuit with an ID that already exists."""
 
 
 def _parse_hhmm(value: str) -> time:
@@ -31,6 +38,7 @@ class PolicyEngine:
         self._policy_path = Path(policy_path or get_settings().policy_path)
         self._config: PolicyConfig
         self._loads_by_id: dict[str, LoadPolicyConfig] = {}
+        self._branches_by_id: dict[str, BranchConfig] = {}
         self.reload(self._policy_path)
 
     @property
@@ -54,19 +62,97 @@ class PolicyEngine:
 
         self._config = cfg
         self._loads_by_id = {load.id: load for load in cfg.loads}
+        self._branches_by_id = {branch.id: branch for branch in cfg.branches}
         return self._config
 
     def get_load_config(self, load_id: str) -> LoadPolicyConfig | None:
         return self._loads_by_id.get(load_id)
+
+    def get_branch_config(self, branch_id: str) -> BranchConfig | None:
+        return self._branches_by_id.get(branch_id)
 
     def save(self) -> None:
         payload = self._config.model_dump(mode="json")
         with self._policy_path.open("w", encoding="utf-8") as fh:
             yaml.safe_dump(payload, fh, sort_keys=False)
 
+    def add_branch(self, branch_cfg: BranchConfig, persist: bool = True) -> BranchConfig:
+        bid = branch_cfg.id.strip()
+        if bid == "main_bus":
+            raise ValueError("Branch ID 'main_bus' is reserved for the root bus")
+        if bid in self._branches_by_id or bid in self._loads_by_id:
+            raise TopologyConflictError(f"Branch or node '{bid}' already exists in topology")
+        parent_id = (branch_cfg.parent_id or "main_bus").strip()
+        if parent_id != "main_bus" and parent_id not in self._branches_by_id:
+            raise ValueError(f"Parent branch '{parent_id}' not found in topology")
+
+        normalized = branch_cfg.model_copy(
+            update={
+                "id": bid,
+                "name": branch_cfg.name.strip(),
+                "parent_id": parent_id,
+                "color": branch_cfg.color.strip() or "#FACC15",
+            }
+        )
+        updated_branches = [*self._config.branches, normalized]
+        self._config = self._config.model_copy(update={"branches": updated_branches})
+        self._branches_by_id = {b.id: b for b in self._config.branches}
+        if persist:
+            self.save()
+        return normalized
+
+    def remove_branch(self, branch_id: str, persist: bool = True) -> BranchConfig:
+        existing = self._branches_by_id.get(branch_id)
+        if existing is None:
+            raise KeyError(f"Branch '{branch_id}' not found in topology")
+
+        updated_branches: list[BranchConfig] = []
+        for branch in self._config.branches:
+            if branch.id == branch_id:
+                continue
+            if branch.parent_id == branch_id:
+                updated_branches.append(branch.model_copy(update={"parent_id": "main_bus"}))
+            else:
+                updated_branches.append(branch)
+
+        updated_loads: list[LoadPolicyConfig] = []
+        for load in self._config.loads:
+            if load.branch_id == branch_id or load.parent_id == branch_id:
+                updated_loads.append(
+                    load.model_copy(
+                        update={
+                            "branch_id": "main_bus",
+                            "parent_id": "main_bus",
+                            "bus_branch": "Main Bus",
+                        }
+                    )
+                )
+            else:
+                updated_loads.append(load)
+
+        self._config = self._config.model_copy(
+            update={"branches": updated_branches, "loads": updated_loads}
+        )
+        self._branches_by_id = {b.id: b for b in self._config.branches}
+        self._loads_by_id = {load.id: load for load in self._config.loads}
+        if persist:
+            self.save()
+        return existing
+
     def add_load(self, load_cfg: LoadPolicyConfig, persist: bool = True) -> LoadPolicyConfig:
-        if load_cfg.id in self._loads_by_id:
-            raise ValueError(f"Circuit '{load_cfg.id}' already exists in topology")
+        if load_cfg.id == "main_bus":
+            raise ValueError("Circuit ID 'main_bus' is reserved for the root bus")
+        if load_cfg.id in self._loads_by_id or load_cfg.id in self._branches_by_id:
+            raise TopologyConflictError(f"Circuit '{load_cfg.id}' already exists in topology")
+        if load_cfg.branch_id != "main_bus" and load_cfg.branch_id not in self._branches_by_id:
+            raise ValueError(f"Branch '{load_cfg.branch_id}' not found in topology")
+        if (
+            load_cfg.parent_id != "main_bus"
+            and load_cfg.parent_id not in self._branches_by_id
+            and load_cfg.parent_id not in self._loads_by_id
+        ):
+            raise ValueError(f"Parent node '{load_cfg.parent_id}' not found in topology")
+
         updated_loads = sorted(
             [*self._config.loads, load_cfg],
             key=lambda item: (item.priority, item.id),
@@ -77,13 +163,91 @@ class PolicyEngine:
             self.save()
         return load_cfg
 
+    def update_load(
+        self,
+        load_id: str,
+        patch: CircuitUpdateRequest | dict[str, Any],
+        persist: bool = True,
+    ) -> LoadPolicyConfig:
+        existing = self._loads_by_id.get(load_id)
+        if existing is None:
+            raise KeyError(f"Circuit '{load_id}' not found in topology")
+
+        if isinstance(patch, CircuitUpdateRequest):
+            raw_updates = patch.model_dump(exclude_none=True)
+        else:
+            raw_updates = {k: v for k, v in patch.items() if v is not None}
+
+        updates: dict[str, Any] = {}
+        for key, value in raw_updates.items():
+            if isinstance(value, str):
+                updates[key] = value.strip()
+            else:
+                updates[key] = value
+
+        if "branch_id" in updates:
+            new_branch = updates["branch_id"] or "main_bus"
+            if new_branch != "main_bus" and new_branch not in self._branches_by_id:
+                raise ValueError(f"Branch '{new_branch}' not found in topology")
+            updates["branch_id"] = new_branch
+            if "parent_id" not in updates:
+                updates["parent_id"] = new_branch
+            if "bus_branch" not in updates:
+                if new_branch == "main_bus":
+                    updates["bus_branch"] = "Main Bus"
+                else:
+                    updates["bus_branch"] = self._branches_by_id[new_branch].name
+
+        if "parent_id" in updates:
+            new_parent = updates["parent_id"] or "main_bus"
+            if new_parent == load_id:
+                raise ValueError(f"Circuit '{load_id}' cannot be its own parent")
+            if (
+                new_parent != "main_bus"
+                and new_parent not in self._branches_by_id
+                and new_parent not in self._loads_by_id
+            ):
+                raise ValueError(f"Parent node '{new_parent}' not found in topology")
+            updates["parent_id"] = new_parent
+            if "branch_id" not in updates and (
+                new_parent == "main_bus" or new_parent in self._branches_by_id
+            ):
+                updates["branch_id"] = new_parent
+                if "bus_branch" not in updates:
+                    updates["bus_branch"] = (
+                        "Main Bus"
+                        if new_parent == "main_bus"
+                        else self._branches_by_id[new_parent].name
+                    )
+
+        merged = existing.model_copy(update=updates)
+        if merged.critical and merged.sheddable:
+            merged = merged.model_copy(update={"sheddable": False})
+
+        updated_loads = sorted(
+            [merged if item.id == load_id else item for item in self._config.loads],
+            key=lambda item: (item.priority, item.id),
+        )
+        self._config = self._config.model_copy(update={"loads": updated_loads})
+        self._loads_by_id = {load.id: load for load in self._config.loads}
+        if persist:
+            self.save()
+        return merged
+
     def remove_load(self, load_id: str, persist: bool = True) -> LoadPolicyConfig:
         existing = self._loads_by_id.get(load_id)
         if existing is None:
             raise KeyError(f"Circuit '{load_id}' not found in topology")
         if len(self._config.loads) <= 1:
             raise ValueError("Cannot remove the last remaining circuit from topology")
-        updated_loads = [load for load in self._config.loads if load.id != load_id]
+        updated_loads = []
+        for load in self._config.loads:
+            if load.id == load_id:
+                continue
+            if load.parent_id == load_id:
+                updated_loads.append(load.model_copy(update={"parent_id": load.branch_id or "main_bus"}))
+            else:
+                updated_loads.append(load)
         restricted = [lid for lid in self._config.quiet_hours.restricted_loads if lid != load_id]
         updated_qh = self._config.quiet_hours.model_copy(
             update={"restricted_loads": restricted}

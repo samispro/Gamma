@@ -28,14 +28,17 @@ from app.database import configure_database, get_session, init_db
 from app.incident_reporter import IncidentReporter
 from app.models import ApprovalRequest, LoadState, TelemetryRecord
 from app.mqtt_client import GridGuardMQTTPipeline, SourceManager
-from app.policy_engine import PolicyEngine
+from app.policy_engine import PolicyEngine, TopologyConflictError
 from app.recovery_verifier import RecoveryVerifier
 from app.schemas import (
     AckPayload,
     AnomalyResult,
     ApprovalDecisionBody,
     ApprovalDecisionResponse,
+    BranchConfig,
+    BranchCreateRequest,
     CircuitCreateRequest,
+    CircuitUpdateRequest,
     IncidentOut,
     LatencyMetricsOut,
     LoadPolicyConfig,
@@ -52,6 +55,7 @@ from app.stream import (
     utc_now_iso,
     websocket_stream_handler,
 )
+from app.topology_codegen import export_topology
 
 logger = logging.getLogger(__name__)
 
@@ -274,11 +278,17 @@ def build_core_router() -> APIRouter:
         latest = latest_map.get(target_source)
 
         circuits: list[dict[str, Any]] = []
+        branch_power_w: dict[str, float] = {}
+        branch_circuit_count: dict[str, int] = {}
         total_power_w = 0.0
         for cfg in sorted(policy_engine.config.loads, key=lambda item: (item.priority, item.id)):
             row = by_id.get(cfg.id)
             p_w = float(row.power_w) if row else 0.0
             total_power_w += p_w
+            branch_id = cfg.branch_id or "main_bus"
+            parent_id = cfg.parent_id or branch_id or "main_bus"
+            branch_power_w[branch_id] = branch_power_w.get(branch_id, 0.0) + p_w
+            branch_circuit_count[branch_id] = branch_circuit_count.get(branch_id, 0) + 1
             circuits.append(
                 {
                     "id": cfg.id,
@@ -288,6 +298,8 @@ def build_core_router() -> APIRouter:
                     "sheddable": cfg.sheddable,
                     "critical": cfg.critical,
                     "bus_branch": cfg.bus_branch,
+                    "branch_id": branch_id,
+                    "parent_id": parent_id,
                     "gpio_pin": cfg.gpio_pin,
                     "ina219_addr": cfg.ina219_addr,
                     "source": target_source,
@@ -299,6 +311,36 @@ def build_core_router() -> APIRouter:
                     "status": row.status if row else "unknown",
                 }
             )
+
+        branches: list[dict[str, Any]] = [
+            {
+                "id": b.id,
+                "name": b.name,
+                "parent_id": b.parent_id or "main_bus",
+                "max_power_w": b.max_power_w,
+                "color": b.color,
+                "power_w": round(branch_power_w.get(b.id, 0.0), 2),
+                "circuit_count": branch_circuit_count.get(b.id, 0),
+            }
+            for b in policy_engine.config.branches
+        ]
+
+        edges: list[dict[str, str]] = [
+            {
+                "from": b["parent_id"],
+                "to": b["id"],
+                "kind": "branch",
+            }
+            for b in branches
+        ]
+        edges.extend(
+            {
+                "from": c["parent_id"],
+                "to": c["id"],
+                "kind": "circuit",
+            }
+            for c in circuits
+        )
 
         return {
             "bus": {
@@ -312,8 +354,10 @@ def build_core_router() -> APIRouter:
                 "active_source": target_source,
                 "active_node": target_node,
             },
+            "branches": branches,
             "count": len(circuits),
             "circuits": circuits,
+            "edges": edges,
         }
 
     @router.get("/api/topology")
@@ -324,6 +368,93 @@ def build_core_router() -> APIRouter:
     ) -> dict[str, Any]:
         return _build_topology_payload(request, session, source=source)
 
+    @router.get("/api/topology/export")
+    def export_topology_file(
+        request: Request,
+        format: str = Query(default="esp32"),
+    ) -> dict[str, Any]:
+        policy_engine: PolicyEngine = request.app.state.policy_engine
+        settings: Settings = request.app.state.settings
+        source_mgr: SourceManager = request.app.state.source_manager
+        try:
+            return export_topology(
+                policy_engine.config,
+                fmt=format,
+                mqtt_site=settings.mqtt_site,
+                active_node=source_mgr.active_node,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/topology/branches", status_code=201)
+    def add_topology_branch(
+        body: BranchCreateRequest,
+        request: Request,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        policy_engine: PolicyEngine = request.app.state.policy_engine
+        source_mgr: SourceManager = request.app.state.source_manager
+        stream_mgr: StreamManager = request.app.state.stream_manager
+        branch_cfg = BranchConfig(
+            id=body.id.strip(),
+            name=body.name.strip(),
+            parent_id=body.parent_id.strip() or "main_bus",
+            max_power_w=body.max_power_w,
+            color=body.color.strip() or "#FACC15",
+        )
+        try:
+            created = policy_engine.add_branch(branch_cfg, persist=True)
+        except TopologyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        record_audit_safe(
+            event_type="topology_updated",
+            severity="info",
+            source=source_mgr.active_source,
+            node=source_mgr.active_node,
+            actor="operator",
+            summary=f"Added branch '{created.name}' ({created.id}) under {created.parent_id}",
+            details=created.model_dump(mode="json"),
+            engine=request.app.state.engine,
+            stream_manager=stream_mgr,
+        )
+        topology = _build_topology_payload(request, session)
+        stream_mgr.publish_sync("topology_updated", topology)
+        return topology
+
+    @router.delete("/api/topology/branches/{branch_id}")
+    def delete_topology_branch(
+        branch_id: str,
+        request: Request,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        policy_engine: PolicyEngine = request.app.state.policy_engine
+        source_mgr: SourceManager = request.app.state.source_manager
+        stream_mgr: StreamManager = request.app.state.stream_manager
+        try:
+            removed = policy_engine.remove_branch(branch_id, persist=True)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        record_audit_safe(
+            event_type="topology_updated",
+            severity="info",
+            source=source_mgr.active_source,
+            node=source_mgr.active_node,
+            actor="operator",
+            summary=f"Removed branch '{removed.name}' ({removed.id}) and rerouted children to main_bus",
+            details=removed.model_dump(mode="json"),
+            engine=request.app.state.engine,
+            stream_manager=stream_mgr,
+        )
+        topology = _build_topology_payload(request, session)
+        stream_mgr.publish_sync("topology_updated", topology)
+        return topology
+
     @router.post("/api/topology/circuits", status_code=201)
     def add_topology_circuit(
         body: CircuitCreateRequest,
@@ -333,6 +464,14 @@ def build_core_router() -> APIRouter:
         policy_engine: PolicyEngine = request.app.state.policy_engine
         source_mgr: SourceManager = request.app.state.source_manager
         stream_mgr: StreamManager = request.app.state.stream_manager
+        branch_id = body.branch_id.strip() or "main_bus"
+        parent_id = (body.parent_id.strip() if body.parent_id else "") or branch_id
+        bus_branch = body.bus_branch.strip() or "Main Bus"
+        if bus_branch == "Main Bus" and branch_id != "main_bus":
+            branch_cfg = policy_engine.get_branch_config(branch_id)
+            if branch_cfg is not None:
+                bus_branch = branch_cfg.name
+
         load_cfg = LoadPolicyConfig(
             id=body.id.strip(),
             name=body.name.strip(),
@@ -340,14 +479,18 @@ def build_core_router() -> APIRouter:
             max_current_a=body.max_current_a,
             sheddable=False if body.critical else body.sheddable,
             critical=body.critical,
-            bus_branch=body.bus_branch.strip() or "Main Bus",
+            bus_branch=bus_branch,
+            branch_id=branch_id,
+            parent_id=parent_id,
             gpio_pin=body.gpio_pin.strip(),
             ina219_addr=body.ina219_addr.strip(),
         )
         try:
             policy_engine.add_load(load_cfg, persist=True)
-        except ValueError as exc:
+        except TopologyConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         record_audit_safe(
             event_type="topology_updated",
@@ -357,6 +500,38 @@ def build_core_router() -> APIRouter:
             actor="operator",
             summary=f"Added circuit '{load_cfg.name}' ({load_cfg.id}) on {load_cfg.bus_branch} (P{load_cfg.priority})",
             details=load_cfg.model_dump(mode="json"),
+            engine=request.app.state.engine,
+            stream_manager=stream_mgr,
+        )
+        topology = _build_topology_payload(request, session)
+        stream_mgr.publish_sync("topology_updated", topology)
+        return topology
+
+    @router.patch("/api/topology/circuits/{load_id}")
+    def update_topology_circuit(
+        load_id: str,
+        body: CircuitUpdateRequest,
+        request: Request,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        policy_engine: PolicyEngine = request.app.state.policy_engine
+        source_mgr: SourceManager = request.app.state.source_manager
+        stream_mgr: StreamManager = request.app.state.stream_manager
+        try:
+            updated = policy_engine.update_load(load_id, body, persist=True)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        record_audit_safe(
+            event_type="topology_updated",
+            severity="info",
+            source=source_mgr.active_source,
+            node=source_mgr.active_node,
+            actor="operator",
+            summary=f"Updated circuit '{updated.name}' ({updated.id}) on {updated.bus_branch} (P{updated.priority})",
+            details=updated.model_dump(mode="json"),
             engine=request.app.state.engine,
             stream_manager=stream_mgr,
         )

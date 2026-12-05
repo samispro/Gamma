@@ -8,5 +8,11 @@ export const metadata: Metadata = {
 };
 
 export default function JudgePage() {
-  return <DashboardShell initialJudgeMode={true} lockedJudgeRoute={true} />;
+  return (
+    <DashboardShell
+      initialJudgeMode={true}
+      lockedJudgeRoute={true}
+      initialSection="overview"
+    />
+  );
 }

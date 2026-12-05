@@ -22,6 +22,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     <DashboardShell
       initialJudgeMode={isJudgeMode}
       lockedJudgeRoute={false}
+      initialSection="overview"
     />
   );
 }

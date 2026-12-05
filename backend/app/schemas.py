@@ -146,6 +146,22 @@ class QuietHoursConfig(StrictBaseModel):
     restricted_loads: list[str] = Field(default_factory=list)
 
 
+class BranchConfig(StrictBaseModel):
+    id: str
+    name: str
+    parent_id: str = "main_bus"
+    max_power_w: FiniteFloat = 60.0
+    color: str = "#FACC15"
+
+
+class BranchCreateRequest(StrictBaseModel):
+    id: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    name: str = Field(..., min_length=1, max_length=80)
+    parent_id: str = Field(default="main_bus", min_length=1, max_length=64)
+    max_power_w: FiniteFloat = Field(default=60.0, gt=0.0, le=5000.0)
+    color: str = Field(default="#FACC15", min_length=1, max_length=32)
+
+
 class LoadPolicyConfig(StrictBaseModel):
     id: str
     name: str
@@ -154,6 +170,8 @@ class LoadPolicyConfig(StrictBaseModel):
     sheddable: bool = True
     critical: bool = False
     bus_branch: str = "Main Bus"
+    branch_id: str = "main_bus"
+    parent_id: str = "main_bus"
     gpio_pin: str = ""
     ina219_addr: str = ""
 
@@ -166,8 +184,23 @@ class CircuitCreateRequest(StrictBaseModel):
     sheddable: bool = True
     critical: bool = False
     bus_branch: str = Field(default="Main Bus", min_length=1, max_length=64)
+    branch_id: str = Field(default="main_bus", min_length=1, max_length=64)
+    parent_id: str | None = Field(default=None, min_length=1, max_length=64)
     gpio_pin: str = Field(default="", max_length=32)
     ina219_addr: str = Field(default="", max_length=32)
+
+
+class CircuitUpdateRequest(StrictBaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    priority: int | None = Field(default=None, ge=1, le=20)
+    max_current_a: OptionalFiniteFloat = Field(default=None, gt=0.0, le=50.0)
+    sheddable: bool | None = None
+    critical: bool | None = None
+    bus_branch: str | None = Field(default=None, min_length=1, max_length=64)
+    branch_id: str | None = Field(default=None, min_length=1, max_length=64)
+    parent_id: str | None = Field(default=None, min_length=1, max_length=64)
+    gpio_pin: str | None = Field(default=None, max_length=32)
+    ina219_addr: str | None = Field(default=None, max_length=32)
 
 
 class ThresholdsConfig(StrictBaseModel):
@@ -187,6 +220,7 @@ class ApprovalConfig(StrictBaseModel):
 class PolicyConfig(StrictBaseModel):
     total_power_cap_w: FiniteFloat = 100.0
     quiet_hours: QuietHoursConfig = Field(default_factory=QuietHoursConfig)
+    branches: list[BranchConfig] = Field(default_factory=list)
     loads: list[LoadPolicyConfig] = Field(default_factory=list)
     thresholds: ThresholdsConfig = Field(default_factory=ThresholdsConfig)
     approval: ApprovalConfig = Field(default_factory=ApprovalConfig)

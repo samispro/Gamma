@@ -4,7 +4,9 @@ import type {
   ApprovalStatus,
   AuditLogEntry,
   AuditQueryParams,
+  BranchCreateInput,
   CircuitCreateInput,
+  CircuitUpdateInput,
   HealthResponse,
   Incident,
   LatencyMetrics,
@@ -16,6 +18,8 @@ import type {
   SourceState,
   TelemetryPayload,
   TelemetrySource,
+  TopologyExportFormat,
+  TopologyExportResponse,
   TopologyResponse,
 } from "@/lib/types";
 
@@ -422,6 +426,19 @@ export async function addTopologyCircuit(
   });
 }
 
+export async function updateTopologyCircuit(
+  loadId: string,
+  patch: CircuitUpdateInput
+): Promise<TopologyResponse> {
+  return requestJson<TopologyResponse>(
+    `/api/topology/circuits/${encodeURIComponent(loadId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }
+  );
+}
+
 export async function deleteTopologyCircuit(
   loadId: string
 ): Promise<TopologyResponse> {
@@ -429,4 +446,29 @@ export async function deleteTopologyCircuit(
     `/api/topology/circuits/${encodeURIComponent(loadId)}`,
     { method: "DELETE" }
   );
+}
+
+export async function addTopologyBranch(
+  input: BranchCreateInput
+): Promise<TopologyResponse> {
+  return requestJson<TopologyResponse>("/api/topology/branches", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteTopologyBranch(
+  branchId: string
+): Promise<TopologyResponse> {
+  return requestJson<TopologyResponse>(
+    `/api/topology/branches/${encodeURIComponent(branchId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function exportTopologyCode(
+  format: TopologyExportFormat
+): Promise<TopologyExportResponse> {
+  const qs = buildQueryString({ format });
+  return requestJson<TopologyExportResponse>(`/api/topology/export${qs}`);
 }
