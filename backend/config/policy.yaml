@@ -1,0 +1,91 @@
+total_power_cap_w: 100.0
+
+quiet_hours:
+  enabled: true
+  start: "22:00"
+  end: "06:00"
+  timezone: "UTC"
+  power_cap_w: 75.0
+  restricted_loads:
+    - "load_3"
+    - "load_4"
+
+branches:
+  - id: "thermal_bus"
+    name: "Thermal Bus"
+    parent_id: "main_bus"
+    max_power_w: 35.0
+    color: "#38BDF8"
+  - id: "drive_bus"
+    name: "Drive Bus"
+    parent_id: "main_bus"
+    max_power_w: 60.0
+    color: "#FACC15"
+  - id: "aux_bus"
+    name: "Aux Bus"
+    parent_id: "main_bus"
+    max_power_w: 50.0
+    color: "#FB923C"
+  - id: "lighting_bus"
+    name: "Lighting Bus"
+    parent_id: "main_bus"
+    max_power_w: 30.0
+    color: "#A78BFA"
+
+loads:
+  - id: "load_1"
+    name: "Cooling Fan"
+    priority: 1
+    max_current_a: 2.5
+    sheddable: false
+    critical: true
+    bus_branch: "Thermal Bus"
+    branch_id: "thermal_bus"
+    parent_id: "thermal_bus"
+    gpio_pin: "GPIO25"
+    ina219_addr: "0x40"
+  - id: "load_2"
+    name: "Primary Motor"
+    priority: 2
+    max_current_a: 4.0
+    sheddable: true
+    critical: false
+    bus_branch: "Drive Bus"
+    branch_id: "drive_bus"
+    parent_id: "drive_bus"
+    gpio_pin: "GPIO26"
+    ina219_addr: "0x41"
+  - id: "load_3"
+    name: "Aux Heater"
+    priority: 3
+    max_current_a: 3.5
+    sheddable: true
+    critical: false
+    bus_branch: "Aux Bus"
+    branch_id: "aux_bus"
+    parent_id: "aux_bus"
+    gpio_pin: "GPIO27"
+    ina219_addr: "0x44"
+  - id: "load_4"
+    name: "Workshop Lamp"
+    priority: 4
+    max_current_a: 2.0
+    sheddable: true
+    critical: false
+    bus_branch: "Lighting Bus"
+    branch_id: "lighting_bus"
+    parent_id: "lighting_bus"
+    gpio_pin: "GPIO14"
+    ina219_addr: "0x45"
+
+thresholds:
+  temperature_warn_c: 60.0
+  temperature_critical_c: 75.0
+  vibration_rms_warn_g: 0.35
+  vibration_rms_critical_g: 0.70
+  sensor_dropout_timeout_s: 10.0
+  network_loss_timeout_s: 30.0
+
+approval:
+  timeout_seconds: 15
+  safe_default_action: "shed_lowest_priority"
