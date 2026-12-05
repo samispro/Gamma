@@ -229,10 +229,17 @@ def test_topology_export_formats(tmp_path: Path) -> None:
             "kIna219Addrs",
             "kLoadBranches",
             "kLoadParents",
+            "kCommandTopic",
+            "kAckTopic",
+            "kStatusTopic",
+            "/cmd\"",
+            "VibrationSample",
+            "local_safety",
             "buildTopologyTelemetryJson",
             "populateTopologyTelemetry",
         ):
             assert expected_symbol in cpp
+        assert "/commands" not in cpp
 
         # 2. Python standalone module export (compile + exec verified)
         py_res = client.get("/api/topology/export?format=python")
@@ -287,7 +294,8 @@ def test_topology_export_formats(tmp_path: Path) -> None:
         assert len(parsed["circuits"]) == 4
         assert len(parsed["edges"]) == 8
         assert "telemetry" in parsed["mqtt_topics"]
-        assert "commands" in parsed["mqtt_topics"]
+        assert "cmd" in parsed["mqtt_topics"]
+        assert parsed["mqtt_topics"]["cmd"].endswith("/cmd")
 
         # 4. Unsupported format -> 400
         bad_res = client.get("/api/topology/export?format=rust")
