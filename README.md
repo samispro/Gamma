@@ -48,7 +48,7 @@ npm run start
 - Operator console (with Simulator / Live ESP32 toggle): `http://localhost:3000/`
 - Read-only Judge Mode (no control buttons): `http://localhost:3000/judge`
 
-### 3. ESP32 Firmware
+### 3. ESP32 Firmware 
 ```bash
 cd hardware-integration
 # Configure Wi-Fi, hotspot fallback, and MQTT broker in include/config.h
